@@ -154,7 +154,9 @@ for (x in k) stopifnot(wait_job(x)$status == "done")
 # 子进程被杀：不能永远 running，要报「意外退出」
 invisible(nano_indel_job_start("job_kill", root, rows))
 for (i in 1:100) { if (!is.na(nano_job_pid(.nano_indel_jobs[["job_kill"]]))) break; Sys.sleep(0.1) }
-nano_pid_kill(nano_job_pid(.nano_indel_jobs[["job_kill"]]))
+stopifnot(nano_pid_alive(nano_job_pid(.nano_indel_jobs[["job_kill"]])))  # 还在算时必须判为活着
+stopifnot(nano_indel_job_status("job_kill")$status == "running")
+invisible(nano_pid_kill(nano_job_pid(.nano_indel_jobs[["job_kill"]])))
 kk <- wait_job("job_kill")
 stopifnot(kk$status == "error", grepl("意外退出", kk$error))
 

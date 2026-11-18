@@ -16,12 +16,14 @@ NANO_ENGINE_DIR <- normalizePath(getwd(), winslash = "/", mustWork = TRUE)
 NANO_WORKER_SCRIPT <- file.path(NANO_ENGINE_DIR, "R", "nanopore_worker.R")
 NANO_WORKER_START_TIMEOUT <- 120  # 子进程这么多秒还没写出 pid，按启动失败处理
 
-# 一个任务用几个核：环境变量 EDITR_INDEL_CORES 优先；否则留 1 核给网页与 API，最多 7 核。
+# 一个任务用几个核：环境变量 EDITR_INDEL_CORES 优先；否则留 1 核给网页与 API，最多 3 核。
+# 上限 3 由内存定（2026-11-18 生产机 windows-wg 实测：8 GB 内存、空闲可提交内存约 3 GB；
+# 5 核时有管报 cannot allocate、甚至子进程整个崩掉；3 核峰值约 1.8 GB、56 管 37 秒，结果与单核逐字节相同）。
 NANO_INDEL_CORES <- local({
   env <- suppressWarnings(as.integer(Sys.getenv("EDITR_INDEL_CORES", "")))
   if (!is.na(env) && env >= 1L) env else {
     n <- suppressWarnings(parallel::detectCores(logical = TRUE))
-    max(1L, min(7L, (if (is.na(n)) 2L else n) - 1L))
+    max(1L, min(3L, (if (is.na(n)) 2L else n) - 1L))
   }
 })
 
@@ -31,10 +33,14 @@ nano_rscript_path <- function() {
   file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
 }
 
+# Windows 的 cmd 只认双引号；shQuote 默认的单引号会被原样传给 tasklist，过滤条件失效、永远查不到
+#（2026-11-18 生产机实测：任务被误判为「意外退出」）。
+nano_shell_quote <- function(x) shQuote(x, type = if (.Platform$OS.type == "windows") "cmd" else "sh")
+
 nano_pid_alive <- function(pid) {
   if (is.na(pid)) return(FALSE)
   if (.Platform$OS.type == "windows") {
-    out <- tryCatch(suppressWarnings(system2("tasklist", c("/FI", shQuote(paste("PID eq", pid)), "/NH", "/FO", "CSV"),
+    out <- tryCatch(suppressWarnings(system2("tasklist", c("/FI", nano_shell_quote(paste("PID eq", pid)), "/NH", "/FO", "CSV"),
                                              stdout = TRUE, stderr = FALSE)),
                     error = function(e) character(0))
     return(any(grepl(sprintf("\"%d\"", pid), out, fixed = TRUE)))
@@ -87,7 +93,7 @@ nano_indel_jobs_reap <- function(now = Sys.time()) {
       if (!identical(j$status, "running")) {
         if (identical(j$status, "error")) {
           lf <- file.path(j$dir, "worker.log")
-          tail_log <- if (file.exists(lf)) utils::tail(readLines(lf, warn = FALSE), 20) else character(0)
+          tail_log <- tryCatch(utils::tail(readLines(lf, warn = FALSE), 20), error = function(e) character(0))
           message(sprintf("[r-engine] 纳米孔后台任务 %s 失败：%s\n%s", key, j$error, paste(tail_log, collapse = "\n")))
         }
         unlink(j$dir, recursive = TRUE, force = TRUE)
@@ -122,7 +128,7 @@ nano_indel_job_start <- function(key, root, rows, meta = list()) {
   saveRDS(list(root = root, rows = rows, progress_file = pf, cores = NANO_INDEL_CORES,
                engine_dir = NANO_ENGINE_DIR), file.path(dir, "input.rds"))
   log <- file.path(dir, "worker.log")
-  system2(nano_rscript_path(), c(shQuote(NANO_WORKER_SCRIPT), shQuote(dir)),
+  system2(nano_rscript_path(), c(nano_shell_quote(NANO_WORKER_SCRIPT), nano_shell_quote(dir)),
           wait = FALSE, stdout = log, stderr = log)
   .nano_indel_jobs[[key]] <- list(dir = dir, status = "running", started = Sys.time(),
                                   root = root, rows = rows, meta = meta)
