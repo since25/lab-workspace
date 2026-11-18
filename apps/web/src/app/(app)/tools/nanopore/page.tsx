@@ -82,7 +82,7 @@ export default function NanoporePage() {
     <>
       <h1>纳米孔分析</h1>
       <p className="muted">
-        直接上传测序公司的交付包 .zip。系统只取每个样本的 Sequences、Bam、Frequency_tables、Suspious_sites 四类文件，其余（FASTQ、QC 图等）不保存。逐位点读值优先取自 BAM，没有 BAM 时用频率表；频率表截断、为空或与 BAM 不符会写在结果的 Data_Note 列。
+        直接上传测序公司的交付包 .zip。系统只取每个样本的 Sequences、fastq、Bam、Frequency_tables、Suspious_sites 五类文件，其余（QC 图、索引等）不保存。编辑率与 indel 由每条读段比对到同一条参考算出（读段优先取 FASTQ，没有时用 BAM），一批几十管通常需要一到几分钟；结果的 Indel_ 开头几列是带缺失 / 插入的读段比例，读段来自 BAM 时 Indel_Caveat 会提示大缺失可能偏低。
       </p>
       <QueuePolicy />
       <div className="panel">

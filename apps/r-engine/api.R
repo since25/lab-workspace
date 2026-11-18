@@ -12,6 +12,9 @@ editrversion <- "lab-workspace-1"
 source("R/analysis.R")
 source("R/data_processing.R")
 source("R/nanopore.R")
+source("R/nanopore_indel.R")
+# 覆盖上游的 fork 后台任务：Windows 上改用独立 Rscript 进程（2026-11-18）
+source("R/nanopore_job.R")
 # local = TRUE：handler 与下面的助手函数处于同一求值环境
 source("R/handlers_upload.R", local = TRUE)
 source("R/handlers_analyze.R", local = TRUE)
@@ -119,7 +122,8 @@ ensure_session_zip <- function(session_id, params = NULL, grouping = NULL, front
     session_dir, summary_df, a$raw_df, a$errors, a$name_map,
     cached$template_name, grouping_df,
     frontend_charts = frontend_charts,
-    flank_df = a$flank_df
+    flank_df = a$flank_df,
+    indel_df = a$indel_df
   )
   cached$zip_path <- zip_path
   cached$cache_sig <- cache_sig
@@ -259,6 +263,11 @@ function(session_id, res) handle_nanopore_session(session_id, res)
 #* @post /api/nanopore/analyze
 #* @serializer json
 function(req, res) handle_nanopore_analyze(req, res)
+
+#* 纳米孔后台分析的进度或结果（POST 只提交任务，页面轮询这里）
+#* @get /api/nanopore/analyze
+#* @serializer json
+function(session_id, res) handle_nanopore_analyze_status(session_id, res)
 
 #* 下载结果 ZIP（Excel + 重命名后的 .ab1）
 #* @post /api/download/results

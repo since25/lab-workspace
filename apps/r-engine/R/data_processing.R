@@ -1217,7 +1217,8 @@ generate_results_zip <- function(session_dir, summary_df, raw_df,
                                   template_name = "results",
                                   grouping_df = NULL,
                                   frontend_charts = NULL,
-                                  flank_df = NULL) {
+                                  flank_df = NULL,
+                                  indel_df = NULL) {
   # 创建临时工作目录 (先清理旧的)，三类内容分子目录存放
   zip_work_dir <- file.path(session_dir, "zip_output")
   unlink(zip_work_dir, recursive = TRUE)
@@ -1274,6 +1275,10 @@ generate_results_zip <- function(session_dir, summary_df, raw_df,
   # 这张单独起名 flank，Hub 不读、不进 ELN 正文，只随结果包附件原样留着（2026-09-23 用户定）。
   if (!is.null(flank_df) && nrow(flank_df) > 0) {
     sheets[["flank"]] <- flank_df
+  }
+  # 纳米孔逐读段 indel 长表（2026-11-05 上游，2026-11-18 同步）：一行一个数，Section 区分摘要 / 缺失中心 / 缺失长度。
+  if (!is.null(indel_df) && nrow(indel_df) > 0) {
+    sheets[["indel"]] <- indel_df
   }
   if (length(errors_list) > 0) {
     err_df <- data.frame(

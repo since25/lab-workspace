@@ -68,8 +68,9 @@ write_sample <- function(root, slot, sequence, edited_index = NULL, edited_to = 
 }
 
 # 一个合成订单包，形状照真包缩小：既有正向也有反向交付、既有满编辑也有零编辑、
-# 分隔符两种都有、还有一个空频率表。
-make_package <- function() {
+# 分隔符两种都有、还有一个空频率表。`with_reads`（默认开）给 55 号以外的样本配读段 BAM，
+# 新口径（方法版本 4）的编辑率从它出；自己造读段的测试传 FALSE。
+make_package <- function(with_reads = TRUE) {
   root <- file.path(tempfile("nano_"), "order_PROJ-001")
   dir.create(root, recursive = TRUE)
   rc <- nano_reverse_complement(AMPLICON)
@@ -81,6 +82,13 @@ make_package <- function() {
   write_sample(root, "45", rc, edited_index = rc_target, edited_to = nano_reverse_complement("T"),
                edited_fraction = 1, delimiter = ",")
   write_sample(root, "55", AMPLICON, empty_frequency = TRUE)
+  if (isTRUE(with_reads)) {
+    write_sample_reads(root, "9", AMPLICON, edited_index = TARGET_INDEX0, edited_fraction = 0)
+    write_sample_reads(root, "27", AMPLICON, edited_index = TARGET_INDEX0, edited_to = "T", edited_fraction = 1)
+    write_sample_reads(root, "44", rc, edited_index = rc_target, edited_to = nano_reverse_complement("T"), edited_fraction = 0.60)
+    write_sample_reads(root, "45", rc, edited_index = rc_target, edited_to = nano_reverse_complement("T"), edited_fraction = 1)
+    # 55 号不给读段：它在旧口径下是「频率表空文件」、新口径下是「没有读段文件」，两边都读不出。
+  }
   root
 }
 
@@ -91,10 +99,14 @@ cigar_ops <- c(M = 0L, I = 1L, D = 2L, N = 3L, S = 4L, H = 5L, P = 6L, "=" = 7L,
 le32 <- function(x) writeBin(as.integer(x), raw(), size = 4L, endian = "little")
 le16 <- function(x) writeBin(as.integer(x), raw(), size = 2L, endian = "little")
 
+# 2026-11-05 加：ref_len / ref_name 可给多个（多簇交付一份 BAM 多条参考）；
+# 读段可带 ref_id（默认 0）与 qual（每位 Phred，默认全 30）。
 write_bam <- function(path, ref_len, reads, ref_name = "Clust_0.1.1") {
+  if (length(ref_name) < length(ref_len)) ref_name <- sprintf("Clust_%d.1.1", seq_along(ref_len) - 1L)
   text <- charToRaw("@HD\tVN:1.6\n")
-  header <- c(charToRaw("BAM"), as.raw(1), le32(length(text)), text, le32(1L),
-              le32(nchar(ref_name) + 1L), charToRaw(ref_name), as.raw(0), le32(ref_len))
+  refs <- unlist(lapply(seq_along(ref_len), function(i)
+    c(le32(nchar(ref_name[i]) + 1L), charToRaw(ref_name[i]), as.raw(0), le32(ref_len[i]))))
+  header <- c(charToRaw("BAM"), as.raw(1), le32(length(text)), text, le32(length(ref_len)), refs)
   records <- lapply(seq_along(reads), function(k) {
     r <- reads[[k]]
     lens <- as.integer(regmatches(r$cigar, gregexpr("[0-9]+", r$cigar))[[1]])
@@ -103,10 +115,10 @@ write_bam <- function(path, ref_len, reads, ref_name = "Clust_0.1.1") {
     codes <- match(strsplit(r$seq, "")[[1]], strsplit("=ACMGRSVTWYHKDBN", "")[[1]]) - 1L
     if (length(codes) %% 2) codes <- c(codes, 0L)
     packed <- as.raw(codes[c(TRUE, FALSE)] * 16L + codes[c(FALSE, TRUE)])
-    body <- c(le32(0L), le32(r$pos), as.raw(length(name)), as.raw(60), le16(0L),
+    body <- c(le32(r$ref_id %||% 0L), le32(r$pos), as.raw(length(name)), as.raw(60), le16(0L),
               le16(length(ops)), le16(r$flag %||% 0L), le32(nchar(r$seq)),
               le32(-1L), le32(-1L), le32(0L), name, le32(lens * 16L + ops), packed,
-              as.raw(rep(30L, nchar(r$seq))))
+              as.raw(r$qual %||% rep(30L, nchar(r$seq))))
     c(le32(length(body)), body)
   })
   bytes <- c(header, unlist(records))
@@ -135,6 +147,32 @@ write_sample_bam <- function(root, slot, sequence, edited_index = NULL, edited_t
   write_bam(file.path(root, slot, "Bam", paste0(slot, ".sort.bam")), nchar(sequence), reads)
 }
 
+# ── 合成读段（2026-11-06，方法版本 4：编辑率从读段比对出）──────────────────────────
+# 给样本目录写一份 BAM，里面是 n 条全长读段（两侧各加 12 nt 接头，质量 40，过得了过滤）。
+# 目标位碱基按 `mix`（具名分数，如 c(C = 0.6, T = 0.4)）分配；不给 mix 就按 edited_to / edited_fraction。
+# 只造替换，不造 indel：indel 的落位在同碱基连串里本来就两可（GUIDE 第 6–8 位是 CCC），
+# indel 计数另有 tests/test_nanopore_indel.R 管。
+READ_PAD_L <- "TTGACCGATCAG"
+READ_PAD_R <- "CTAGTCGGTCAA"
+write_sample_reads <- function(root, slot, sequence, edited_index = NULL, edited_to = "T",
+                               edited_fraction = 0, n = 200L, mix = NULL) {
+  if (is.null(mix)) {
+    from <- if (is.null(edited_index)) "" else substr(sequence, edited_index + 1L, edited_index + 1L)
+    mix <- if (is.null(edited_index)) c() else setNames(c(1 - edited_fraction, edited_fraction), c(from, edited_to))
+  }
+  bases <- character(0)
+  for (b in names(mix)) bases <- c(bases, rep(b, as.integer(round(n * mix[[b]]))))
+  reads <- lapply(seq_len(n), function(k) {
+    s <- sequence
+    if (!is.null(edited_index) && k <= length(bases)) substr(s, edited_index + 1L, edited_index + 1L) <- bases[k]
+    s <- paste0(READ_PAD_L, s, READ_PAD_R)
+    # 接头记成软剪切：厂商 BAM 逐位计数（nano_read_bam，旧口径与 nano_read_package 用）照样对得上频率表。
+    list(pos = 0L, cigar = sprintf("%dS%dM%dS", nchar(READ_PAD_L), nchar(sequence), nchar(READ_PAD_R)),
+         seq = s, qual = rep(40L, nchar(s)))
+  })
+  write_bam(file.path(root, slot, "Bam", paste0(slot, ".sort.bam")), nchar(sequence), reads)
+}
+
 # 把频率表截成前 n_rows 行数据 + 半行（不以换行结尾），模拟厂商打包截断。
 truncate_frequency <- function(root, slot, n_rows) {
   path <- list.files(file.path(root, slot, "Frequency_tables"), full.names = TRUE)[1]
@@ -142,4 +180,16 @@ truncate_frequency <- function(root, slot, n_rows) {
   kept <- paste(lines[seq_len(n_rows + 1L)], collapse = "\n")
   half <- substr(lines[n_rows + 2L], 1L, 15L)
   writeBin(charToRaw(paste0(kept, "\n", half)), path)
+}
+
+# 方法版本 4（2026-11-06）：纳米孔分析在后台算，POST 只回 202。提交后用这个轮询到出结果，
+# 返回 GET /api/nanopore/analyze 那份输出（status_fn = handle_nanopore_analyze_status）。
+nano_wait_analyze <- function(status_fn, sid, timeout = 60) {
+  for (i in seq_len(timeout * 5)) {
+    res <- new.env(); res$status <- 200L
+    out <- status_fn(sid, res)
+    if (!identical(out$data$status, "running")) return(out)
+    Sys.sleep(0.2)
+  }
+  stop("后台分析超时")
 }

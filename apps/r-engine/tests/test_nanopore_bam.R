@@ -2,6 +2,7 @@
 # 数据全部由 fixtures/nanopore_synth.R 合成，不含真实样本。
 # 用法：在 apps/r-engine 目录下 Rscript tests/test_nanopore_bam.R
 source("R/nanopore.R")
+suppressMessages(source("R/nanopore_indel.R"))
 source("tests/fixtures/nanopore_synth.R")
 by_slot <- function(xs) setNames(xs, vapply(xs, function(x) x$slot, character(1)))
 approx <- function(a, b, tol = 0.001) !is.na(a) && abs(a - b) <= tol
@@ -26,7 +27,7 @@ stopifnot(m$Ins_num[5] == 1, sum(m$Ins_num) == 1)                   # 插入记�
 stopifnot(all(m$Depth[3:10] == 4), m$G_num[1] == 0)                 # secondary / supplementary 没进
 
 # ── 与频率表逐格相等 + BAM 主源 ───────────────────────────────────────────
-root <- make_package()
+root <- make_package(with_reads = FALSE)  # 这里测 BAM 逐位计数本身，读段 BAM 由各条用例自己写
 write_sample_bam(root, "9", AMPLICON, TARGET_INDEX0, "T", 0, depth = 50L)
 write_sample_bam(root, "27", AMPLICON, TARGET_INDEX0, "T", 1, depth = 50L)
 # 9 号的频率表重写成深度 50，好与 BAM 逐格比
@@ -79,12 +80,15 @@ write_sample(zero, "1", AMPLICON, edited_index = TARGET_INDEX0, edited_fraction 
 z <- nano_analyse(nano_read_package(zero), guide_spec())[[1]]
 stopifnot(!nano_readable(z), grepl("深度 0", z$skipped_reason))
 
-# ── nano_analyze_rows 带出每行的来源与瑕疵 ────────────────────────────────
+# ── nano_analyze_rows 带出每行的来源 ──────────────────────────────────────
+# 方法版本 4（2026-11-06）起编辑率从读段比对出：来源是读段文件（BAM / fastq），频率表瑕疵不再相干；
+# 没有读段文件的管读不出、不退回频率表。BAM 逐位计数与频率表瑕疵检测（上面那些）留给旧口径与诊断。
 rows <- list(list(file = "9", guide = GUIDE, target_position = 6, target_base = "C", edited_base = "T"),
              list(file = "45", guide = GUIDE, target_position = 6, target_base = "C", edited_base = "T"))
+write_sample_reads(root, "9", AMPLICON, edited_index = TARGET_INDEX0, edited_fraction = 0)   # 质量 40 的读段
 out <- nano_analyze_rows(root, rows)
-stopifnot(out$sources[["9"]]$source == "BAM", grepl("截断", out$sources[["9"]]$data_note))
-stopifnot(out$sources[["45"]]$source == "频率表", out$n_success == 1)
+stopifnot(out$sources[["9"]]$source == "BAM", out$sources[["45"]]$source == "", out$n_success == 1)
+stopifnot(identical(out$summary_df$Skipped_Reason[out$summary_df$Table_Name == "45"], NANO_NO_READS_REASON))
 stopifnot(!any(c("Data_Source", "Data_Note") %in% names(out$summary_df)))   # summary 列不变
 
 cat("test_nanopore_bam: ok\n")

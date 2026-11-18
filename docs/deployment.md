@@ -79,6 +79,7 @@ bash infra/windows/build-bundle.sh
 - Windows 10 LTSC 2019 上 R 的本地编码是 GBK。`start.R` 已设 `options(encoding = "UTF-8")`；R 源码中不得出现 GBK 无法表示的字符（emoji、数学减号等），否则 `source()` 会静默截断文件。`apps/r-engine/tests/test_gbk_safe.R` 负责检查。
 - PowerShell 5.1：含中文的 `.ps1` 必须是 UTF-8 带 BOM；多行代码不要用 `Rscript -e` 传参。
 - 不支持 Docker / WSL2；国际下载不稳定，运行环境一律在开发机下载。
+- 纳米孔分析（2026-11-18 起）在分析服务之外另起 `Rscript R/nanopore_worker.R` 子进程，并按 `EDITR_INDEL_CORES`（默认 CPU 核数减 1、最多 7）起同数量的 R 工作进程，每个都加载 Biostrings，峰值内存约每进程数百 MB；同时只跑一批。子进程失败时原因写进 `r-engine.log`。上传会多解出每管的 `fastq/`，临时目录占用随之增加（按 24 小时清理）。
 
 ## 9. 本地开发
 

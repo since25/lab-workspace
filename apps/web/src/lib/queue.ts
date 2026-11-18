@@ -32,7 +32,7 @@ const OVERHEAD: Record<Kind, number> = { sanger: 1, nanopore: 1 };
 const KEEP_MS = 60 * 60 * 1000;
 
 const g = globalThis as unknown as { __labQueue?: QueueState };
-const q: QueueState = (g.__labQueue ??= { tasks: new Map(), order: [], running: null, perUnit: { sanger: 1.5, nanopore: 0.5 } });
+const q: QueueState = (g.__labQueue ??= { tasks: new Map(), order: [], running: null, perUnit: { sanger: 1.5, nanopore: 3 } });
 
 export function estimateSeconds(kind: Kind, units: number): number {
   return OVERHEAD[kind] + q.perUnit[kind] * Math.max(units, 1);

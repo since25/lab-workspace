@@ -4,7 +4,7 @@ import { query } from "@/lib/db";
 import { HttpError, handle, ok, str } from "@/lib/http";
 import { rCall, rError, readBody } from "@/lib/rengine";
 
-// 上传纳米孔厂商交付包（zip），R 侧只解出 Sequences / Bam(*.bam) / Frequency_tables / Suspious_sites
+// 上传纳米孔厂商交付包（zip），R 侧只解出 Sequences / fastq / Bam(*.bam) / Frequency_tables / Suspious_sites
 export const POST = handle(async (req: Request) => {
   const user = await requireUser();
   const filename = str(new URL(req.url).searchParams.get("filename"));

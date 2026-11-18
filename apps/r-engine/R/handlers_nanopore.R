@@ -63,10 +63,12 @@ handle_nanopore_upload <- function(req, res) {
     res$status <- 400
     return(list(success = FALSE, error = "ZIP 里有越界路径，拒绝解压"))
   }
-  # lab-workspace：用户直接传整个厂商交付包，只解分析要用的文件，fastq / QC / .bai 等不落盘。
-  # Bam/*.bam 是逐位点读值的主源（2026-10-13，见 docs/nanopore-data-source.md），每管约 100 KB。
+  # lab-workspace：用户直接传整个厂商交付包，只解分析要用的文件，QC / .bai 等不落盘。
+  # 方法版本 4（2026-11-18 从 EditR_wang 同步）起编辑率与 indel 都来自读段比对：读段优先取 fastq/，
+  # 没有才用 Bam/*.bam（厂商 BAM 会丢一部分大缺失读段）。
   wanted <- entries[grepl(sprintf("(^|/)(%s|%s|%s)/[^/]+$", NANO_SEQ_DIR, NANO_FREQ_DIR, NANO_SUS_DIR), entries) |
-                      grepl(sprintf("(^|/)%s/[^/]+\\.bam$", NANO_BAM_DIR), entries)]
+                      grepl(sprintf("(^|/)%s/[^/]+\\.bam$", NANO_BAM_DIR), entries) |
+                      grepl(sprintf("(^|/)%s/[^/]+\\.(fastq|fq)(\\.gz)?$", NANO_FASTQ_DIR), entries, ignore.case = TRUE)]
   if (length(wanted) == 0) {
     res$status <- 400
     return(list(success = FALSE,
@@ -106,7 +108,11 @@ handle_nanopore_session <- function(session_id, res) {
 
 # POST /api/nanopore/analyze —— body {session_id, rows, template_name}
 # rows 就是派发参数那份（人核对后的）：每行 file = 样本目录号，detections[] 各带
-# target / guide / target_position / bystander_position / target_base / edited_base。
+# target / guide / target_position / bystander_position / target_base / edited_base（可带 amplicon 三格）。
+#
+# 2026-11-06 起（方法版本 4，Hub docs/editr-nanopore-unified-reads.md）：编辑率与 indel 来自**同一次**
+# 读段比对，55 管量级要 2–3 分钟，plumber 单线程不能同步算——POST 只提交后台任务、立即回 202，
+# 页面用 GET 轮询；算完一次给出全部结果（不再「主结果先出、indel 后补」）。
 handle_nanopore_analyze <- function(req, res) {
   tryCatch({
     body <- fromJSON(req$postBody, simplifyVector = FALSE)
@@ -131,34 +137,51 @@ handle_nanopore_analyze <- function(req, res) {
       return(list(success = FALSE, error = "这个会话里没有纳米孔交付包"))
     }
     template_name <- as_scalar_chr(body$template_name) %||% "nanopore"
-
-    analysis <- nano_analyze_rows(root, rows)
-    # lab-workspace 没有对外契约，读值来源与数据瑕疵直接作为两列放进 summary（页面与下载的 Excel 都看得到）。
-    if (nrow(analysis$summary_df) > 0) {
-      info <- lapply(analysis$summary_df$Table_Name, function(tn) analysis$sources[[tn]] %||% list())
-      analysis$summary_df$Data_Source <- vapply(info, function(x) x$source %||% "", character(1))
-      analysis$summary_df$Data_Note <- vapply(info, function(x) x$data_note %||% "", character(1))
+    st <- nano_indel_job_start(session_id, root, rows, meta = list(template_name = template_name))
+    if (!isTRUE(st$ok)) {
+      res$status <- 503
+      return(list(success = FALSE, busy = TRUE, error = st$error))
     }
-    if (nrow(analysis$summary_df) == 0) {
-      res$status <- 422
-      return(list(success = FALSE, error = "所有样本都没读出来。", errors = analysis$errors))
+    res$status <- 202
+    list(success = TRUE, data = list(status = "running"))
+  }, error = function(e) {
+    res$status <- 500
+    list(success = FALSE, error = paste("纳米孔分析失败：", e$message))
+  })
+}
+
+# GET /api/nanopore/analyze?session_id= —— 取后台分析的进度或结果。
+# data.status：running（带 done / total 管数）| done（带全部结果）| error（带 error）。
+# 404 = 这个会话没有任务：没提交过，或 API 重启 / 结果过期（留 1 小时），页面应提示重算。
+handle_nanopore_analyze_status <- function(session_id, res) {
+  tryCatch({
+    sid <- safe_session_id(session_id %||% "")
+    if (!nzchar(sid)) {
+      res$status <- 400
+      return(list(success = FALSE, error = "缺少或非法的 session_id"))
     }
-
-    # 缓存进会话：下载结果包、归档、推回 Hub 都从这里取，不重算。
-    session_results[[session_id]] <- list(
-      analysis = analysis,
-      kind = "nanopore",
-      nanopore_rows = rows,
-      rename_config = list(),
-      template_name = template_name,
-      guide_overrides = list(),
-      ref_sequence = NULL,
-      zip_path = NULL
-    )
-
+    st <- nano_indel_job_status(sid)
+    if (is.null(st)) {
+      res$status <- 404
+      return(list(success = FALSE, error = "没有这个会话的分析任务（服务重启过或结果已过期），请重新分析"))
+    }
+    if (identical(st$status, "running")) {
+      return(list(success = TRUE, data = list(status = "running", done = st$done, total = st$total,
+                                              elapsed_seconds = st$elapsed_seconds)))
+    }
+    if (!identical(st$status, "done")) {
+      return(list(success = TRUE, data = list(status = "error", error = st$error %||% "分析失败")))
+    }
+    fin <- nano_session_finish(sid, session_results)
+    if (identical(as.character(fin), "empty")) {
+      return(list(success = TRUE, data = list(status = "error", error = "所有样本都没读出来。",
+                                              errors = attr(fin, "errors"))))
+    }
+    analysis <- session_results[[sid]]$analysis
     list(
       success = TRUE,
       data = list(
+        status = "done",
         summary = analysis$summary_df,
         per_position = list(),
         heatmap = analysis$heatmap_df,
@@ -166,12 +189,16 @@ handle_nanopore_analyze <- function(req, res) {
         n_files = analysis$n_files,
         n_success = analysis$n_success,
         processing_mode = analysis$processing_mode,
-        elapsed_seconds = analysis$elapsed_seconds,
+        elapsed_seconds = st$elapsed_seconds,
         errors = analysis$errors,
         # Table_Name → 样本目录号。空时 list() → []。
         name_map = lapply(names(analysis$name_map), function(tn) {
           list(original_name = analysis$name_map[[tn]], table_name = tn)
-        })
+        }),
+        # 逐读段 indel：页面色带与 CSV（与结果包 indel 工作表同一份长表）。
+        indel = analysis$indel,
+        indel_rows = analysis$indel_df,
+        indel_params = NANO_INDEL_PARAMS
       )
     )
   }, error = function(e) {

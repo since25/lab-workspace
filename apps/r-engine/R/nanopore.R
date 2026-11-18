@@ -258,7 +258,9 @@ nano_sort_slots <- function(slots) {
 # `data_note` 记频率表的瑕疵（截断 / 空文件 / 与 BAM 不符）或 BAM 用不上的原因，不影响能不能读。
 #
 # 注意 包里没有任何订单级的清单（无 README、无样品对照表），样本身份只能从目录名解析。
-nano_read_package <- function(root) {
+# `counts = FALSE`（方法版本 4 那条路用）：不读频率表、不解析 BAM 逐位计数——编辑率改从读段比对出，
+# 那两样用不上，而 55 管的 BAM 逐位解析要几十秒，收尾时在 API 主进程里算会挡住所有请求。
+nano_read_package <- function(root, counts = TRUE) {
   if (!dir.exists(root)) stop(sprintf("找不到交付包目录：%s", root))
   dirs <- list.dirs(root, recursive = FALSE, full.names = FALSE)
   samples <- list()
@@ -270,6 +272,13 @@ nano_read_package <- function(root) {
     sus_file <- nano_only_file(file.path(directory, NANO_SUS_DIR), ".csv")
     bam_file <- nano_only_file(file.path(directory, NANO_BAM_DIR), ".bam")
     consensus <- nano_read_consensus(seq_file)
+    if (!counts) {
+      samples[[length(samples) + 1]] <- list(
+        slot = slot, consensus = consensus, frequency = data.frame(),
+        suspicious = if (is.null(sus_file)) data.frame() else nano_read_table(sus_file),
+        source = "", data_note = "")
+      next
+    }
     frequency <- if (is.null(freq_file)) data.frame() else nano_read_table(freq_file)
     bam <- NULL
     bam_note <- ""
@@ -314,29 +323,35 @@ nano_package_root <- function(extracted) {
 
 # ── ① 定窗口：整包一次 ───────────────────────────────────────────────────
 
-# 在**任意一个匹配得上的样本**上把 guide 窗口的坐标定下来。
+# 在**匹配得上的样本**上把 guide 窗口的坐标定下来。
 # 返回 list(start = 0-based, length, amplicon_length, anchored_on, anchor_reversed)。
 # 一个都匹配不上，说明这批包与这支料对不上——**当场报错，不要猜**。
+#
+# 锚取「逐字匹配得上的样本里，一致性序列最常见的那一条」（并列取先出现的），2026-11-06 起
+# （Hub docs/editr-nanopore-unified-reads.md 拍板 2）。此前取第一个匹配上的：那一管若在 guide **外面**
+# 带着占多数的缺失，没有 Hub 扩增子时截出来的参考就带上它。guide 里面不会有这个问题——
+# 编辑过的管 guide 那 20 位与设计序列对不上，本来就当不了锚。
 nano_locate_window <- function(samples, guide) {
   design <- guide$design_sequence
   design_rc <- nano_reverse_complement(design)
+  hits <- list()
   for (sample in samples) {
     if (!nzchar(sample$consensus)) next
     hit <- regexpr(design, sample$consensus, fixed = TRUE)
-    if (hit > 0) {
-      return(list(start = hit - 1L, length = nchar(design),
-                  amplicon_length = nchar(sample$consensus),
-                  anchored_on = sample$slot, anchor_reversed = FALSE))
-    }
-    hit <- regexpr(design_rc, sample$consensus, fixed = TRUE)
-    if (hit > 0) {
-      return(list(start = hit - 1L, length = nchar(design),
-                  amplicon_length = nchar(sample$consensus),
-                  anchored_on = sample$slot, anchor_reversed = TRUE))
-    }
+    rev <- FALSE
+    if (hit <= 0) { hit <- regexpr(design_rc, sample$consensus, fixed = TRUE); rev <- TRUE }
+    if (hit > 0) hits[[length(hits) + 1]] <- list(sample = sample, hit = hit, rev = rev,
+                                                    key = if (rev) nano_reverse_complement(sample$consensus) else sample$consensus)
   }
-  stop("这批交付包里没有任何一个样本能匹配上这支料的设计序列——多半是挑错了料，",
-       "或者这个包不是这段扩增子的。先人工核对，不要往下算。")
+  if (length(hits) == 0) {
+    stop("这批交付包里没有任何一个样本能匹配上这支料的设计序列——多半是挑错了料，",
+         "或者这个包不是这段扩增子的。先人工核对，不要往下算。")
+  }
+  keys <- vapply(hits, function(h) h$key, character(1))
+  counts <- table(keys)[unique(keys)]                 # 按先出现的顺序，which.max 并列取第一个
+  h <- hits[[match(names(counts)[which.max(counts)], keys)]]
+  list(start = h$hit - 1L, length = nchar(design), amplicon_length = nchar(h$sample$consensus),
+       anchored_on = h$sample$slot, anchor_reversed = h$rev)
 }
 
 # 设计序列上的第 `site` 位（1-based）在扩增子上的 0-based 下标。
@@ -475,6 +490,62 @@ nano_analyse <- function(samples, guide) {
   results
 }
 
+# ── 方法版本 4：编辑率从读段比对出（2026-11-06）──────────────────────────────
+#
+# Hub docs/editr-nanopore-unified-reads.md。此前编辑率读厂商 BAM / 频率表，坐标按**每管自己的
+# 一致性序列**：编辑强的管一致性序列在目标位已是编辑后碱基，两可读段被判成「已编辑」，实测高估
+# 2.6–7.3 个点；一致性序列长短不一的管（编辑位附近有占多数的缺失）整管跳过。
+# 现在每管读段都比对到**同一条参考**（Hub 扩增子，没有就取锚样本一致性序列，见
+# nano_indel_reference），逐位计数整理成与频率表同形的表，再交给上面原样不动的 nano_analyse：
+# 取数、方向、碱基身份、summary / heatmap / raw 的整形一行没改，换的只是数据来源。
+#
+# `tables` 是 nano_indel_rows()$tables 里这一组的那几份（按 table_names 取）。
+# `reversed`（Orientation 列）仍按**这一管自己的一致性序列相对 guide** 判——那是「交付方向」，
+# 与读段比对无关；读段正反都有，按读段多数判会是噪声。
+
+# 这一管的一致性序列相对 guide 是不是反向互补交付的。guide 逐字找不到（编辑过）时，
+# 按参考序列上的 12-mer 在正反两条上各命中多少投票。
+nano_sample_reversed <- function(consensus, design, reference) {
+  if (!nzchar(consensus %||% "")) return(FALSE)
+  if (regexpr(design, consensus, fixed = TRUE) > 0) return(FALSE)
+  if (regexpr(nano_reverse_complement(design), consensus, fixed = TRUE) > 0) return(TRUE)
+  k <- 12L
+  if (nchar(reference) < k) return(FALSE)
+  kmers <- unique(substring(reference, seq_len(nchar(reference) - k + 1L), seq_len(nchar(reference) - k + 1L) + k - 1L))
+  hit <- function(x) sum(vapply(kmers, function(m) grepl(m, x, fixed = TRUE), logical(1)))
+  hit(nano_reverse_complement(consensus)) > hit(consensus)
+}
+
+nano_analyse_reads <- function(samples, guide, table_names, tables) {
+  ok <- list(); idx <- integer(0)
+  results <- vector("list", length(samples))
+  for (i in seq_along(samples)) {
+    s <- samples[[i]]
+    t <- tables[[table_names[i]]]
+    if (is.null(t) || !is.null(t$error)) {
+      results[[i]] <- list(slot = s$slot, reversed = FALSE, target = NULL, bystander = NULL, window = list(),
+                           suspicious_count = if (is.null(s$suspicious)) 0L else nrow(s$suspicious),
+                           source = "", data_note = "",
+                           skipped_reason = if (is.null(t)) NANO_NO_READS_REASON else t$error)
+      next
+    }
+    # 坐标换成参考：一致性序列 = 参考、频率表 = 读段比对计数。nano_analyse 的长度校验、锚、方向因此全部
+    # 落在同一条参考上（所有管同向、同长），它的逻辑不用改。
+    ok[[length(ok) + 1]] <- list(slot = s$slot, consensus = t$reference, frequency = t$table,
+                                 suspicious = s$suspicious, source = t$read_source, data_note = "")
+    idx <- c(idx, i)
+  }
+  if (length(ok)) {
+    got <- nano_analyse(ok, guide)
+    for (k in seq_along(got)) {
+      s <- samples[[idx[k]]]
+      got[[k]]$reversed <- nano_sample_reversed(s$consensus, guide$design_sequence, ok[[k]]$consensus)
+      results[[idx[k]]] <- got[[k]]
+    }
+  }
+  results
+}
+
 nano_readable <- function(result) !nzchar(result$skipped_reason %||% "")
 
 # 窗口里的**可编辑位**：设计序列上碱基等于 edit_from 的那几位（guide 相对 1-based）。
@@ -510,10 +581,18 @@ nano_pct <- function(fraction) if (is.null(fraction) || is.na(fraction)) NA_real
 # 修复走别的路时就出 **C→G / C→A**，这是脱氨酶的正常行为，不是异常。
 # 只报一个「C→T 编辑率」会让主产物跑到 C→G 的那种批次整个看不出来。
 #
-# 注意 **与 Sanger 的同名列不可直接横比**：纳米孔每一位的 A+C+G+T+Del+Ins = Depth，
-# 所以「总非参比」里**含 indel**，纯度也把 indel 算作不纯（它确实是非预期产物）；
-# Sanger 那边没有 indel 这回事。要把 indel 单独拆出来看，用 `Target_Deletion_Rate`
-# 与 `Target_Insertion_Rate` 两列。
+# 注意 **与 Sanger 的同名列不可直接横比**：纳米孔每一位 **A+C+G+T+Del = Depth**，
+# 所以「总非参比」里**含缺失**，纯度也把缺失算作不纯（它确实是非预期产物）；
+# Sanger 那边没有 indel 这回事。
+#
+# 注意 **但「总非参比」里不含插入**：插入不进深度、也不减参比的计数，见下面
+# `nano_base_rates` 那段（实测过）。所以这三个数对插入是**不敏感**的——
+# 一条带插入的 read 在这一位照常被当成它读到的那个碱基。
+# 要把 indel 拆出来看，用 `Target_Deletion_Rate` 与 `Target_Insertion_Rate` 两列。
+#
+# 2026-11-05 订正：这里原先写的是「A+C+G+T+Del+Ins = Depth，所以总非参比里含 indel」。
+# 那是 2026-09-21 改口径（`3713170` 订正插入与四碱基的关系）时漏改的旧话，
+# **与下面 `nano_base_rates` 的实测结论直接冲突**。计算一直是对的，错的只是这段话。
 # 一位上的**四碱基占比**（百分数）。Sanger 那条线的同名四列见
 # `R/data_processing.R` 的 `read_position_base_rates()`——那边是从宽表的
 # `N<位>_<碱基>` 列直接读，这里形状不同，从 counts / depth 算。
@@ -662,15 +741,11 @@ nano_detection_key <- function(d) {
         toupper(d$target_base %||% ""), toupper(d$edited_base %||% ""), sep = "|")
 }
 
-nano_analyze_rows <- function(root, rows) {
-  started <- Sys.time()
-  samples <- nano_read_package(root)
-  by_slot <- setNames(samples, vapply(samples, function(s) s$slot, character(1)))
+# 把派发行归一、按检测分组。返回 list(groups, errors)；每组 list(detection, slots, table_names)。
+# 2026-11-05 从 nano_analyze_rows 里抽出来，indel 那条（R/nanopore_indel.R）用同一套分组与 Table_Name，
+# 页面才能把两边的结果按名字对上。
+nano_detection_groups <- function(rows, slots) {
   errors <- list()
-  summary_parts <- list(); heatmap_parts <- list(); raw_parts <- list()
-  name_map <- list()
-  # Table_Name → 读值来源与数据瑕疵。不进 summary（那是对外契约的列），由调用方决定怎么摆。
-  sources <- list()
 
   # 归一：每行至少一条检测；没写 detections 的行按顶层字段当一条。
   norm_rows <- list()
@@ -691,7 +766,7 @@ nano_analyze_rows <- function(root, rows) {
   for (r in norm_rows) {
     multi <- length(r$detections) > 1
     for (d in r$detections) {
-      if (is.null(by_slot[[r$slot]])) {
+      if (!(r$slot %in% slots)) {
         errors[[length(errors) + 1]] <- list(file = r$slot, error = "交付包里没有这个样本目录",
                                              error_code = "missing_sample", error_label = "缺样本")
         next
@@ -704,6 +779,23 @@ nano_analyze_rows <- function(root, rows) {
       groups[[key]] <- g
     }
   }
+  list(groups = groups, errors = errors)
+}
+
+# `reads` = nano_indel_rows(root, rows) 的结果（后台任务算好的那份）；不给就当场同步算一遍。
+# 返回值多一项 `indel`（= reads$samples），调用方据此并 indel 五列与 indel 工作表。
+nano_analyze_rows <- function(root, rows, reads = NULL, cores = 1L) {
+  started <- Sys.time()
+  if (is.null(reads)) reads <- nano_indel_rows(root, rows, cores = cores)
+  samples <- nano_read_package(root, counts = FALSE)
+  by_slot <- setNames(samples, vapply(samples, function(s) s$slot, character(1)))
+  summary_parts <- list(); heatmap_parts <- list(); raw_parts <- list()
+  name_map <- list()
+  # Table_Name → 读值来源与数据瑕疵。不进 summary（那是对外契约的列），由调用方决定怎么摆。
+  sources <- list()
+  grouped <- nano_detection_groups(rows, names(by_slot))
+  groups <- grouped$groups
+  errors <- grouped$errors
 
   for (key in names(groups)) {
     g <- groups[[key]]
@@ -719,7 +811,11 @@ nano_analyze_rows <- function(root, rows) {
       next
     }
     group_samples <- unname(by_slot[g$slots])
-    results <- tryCatch(nano_analyse(group_samples, guide), error = function(e) e)
+    gt <- reads$tables[g$table_names]
+    ref_errors <- Filter(function(t) !is.null(t) && isTRUE(t$ref_error), gt)
+    results <- if (length(ref_errors) && length(ref_errors) == length(g$table_names)) {
+      simpleError(ref_errors[[1]]$error)                # 整组定不出参考 = 以前的「定不出窗口」
+    } else tryCatch(nano_analyse_reads(group_samples, guide, g$table_names, gt), error = function(e) e)
     if (inherits(results, "error")) {
       for (i in seq_along(g$slots)) {
         errors[[length(errors) + 1]] <- list(file = g$table_names[i], error = conditionMessage(results),
@@ -757,6 +853,7 @@ nano_analyze_rows <- function(root, rows) {
     sources = sources,
     n_files = length(samples),
     n_success = n_success,
+    indel = reads$samples,
     processing_mode = "nanopore",
     elapsed_seconds = round(as.numeric(difftime(Sys.time(), started, units = "secs")), 2)
   )
