@@ -38,6 +38,7 @@ const GROUPS: NavGroup[] = [
     key: "more",
     label: "其他",
     items: [
+      { href: "/sheets", label: "在线表格" },
       { href: "/guides", label: "我的 Guide" },
       { href: "/feedback", label: "留言板" },
     ],

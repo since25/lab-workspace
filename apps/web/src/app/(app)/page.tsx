@@ -5,13 +5,14 @@ import { analysisStats } from "@/lib/stats";
 
 export default async function Home() {
   const user = await getCurrentUser();
-  const [s] = await query<{ cells: string; review: string; samples: string; materials: string; assets: string; guides: string }>(
+  const [s] = await query<{ cells: string; review: string; samples: string; materials: string; assets: string; guides: string; sheets: string }>(
     `SELECT (SELECT count(*) FROM cell_inventory) AS cells,
             (SELECT count(*) FROM cell_inventory WHERE needs_review) AS review,
             (SELECT count(*) FROM freezer_samples WHERE owner_id = $1 AND status = 'stored') AS samples,
             (SELECT count(*) FROM material_items) AS materials,
             (SELECT count(*) FROM fixed_assets) AS assets,
-            (SELECT count(*) FROM guides WHERE owner_id = $1) AS guides`,
+            (SELECT count(*) FROM guides WHERE owner_id = $1) AS guides,
+            (SELECT count(*) FROM custom_tables WHERE owner_id = $1 OR visibility <> 'private') AS sheets`,
     [user!.id]
   );
   const a = await analysisStats(user!.id);
@@ -58,6 +59,10 @@ export default async function Home() {
         <div className="module-card">
           <Link href="/guides" className="module-name">我的 Guide</Link>
           <span className="module-meta"><strong>{s.guides}</strong> 条</span>
+        </div>
+        <div className="module-card">
+          <Link href="/sheets" className="module-name">在线表格</Link>
+          <span className="module-meta"><strong>{s.sheets}</strong> 张可用表格</span>
         </div>
       </div>
       <h2 className="section-title">分析工具</h2>
