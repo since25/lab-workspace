@@ -38,6 +38,10 @@ echo "== 分析服务与数据库迁移"
 mkdir -p "$STAGE/r-engine" "$STAGE/db"
 cp -R "$ROOT/apps/r-engine/api.R" "$ROOT/apps/r-engine/start.R" "$ROOT/apps/r-engine/R" "$ROOT/apps/r-engine/LICENSE-EditR" "$STAGE/r-engine/"
 cp -R "$ROOT/db/migrations" "$STAGE/db/migrations"
+# 纳米孔读段比对器（方法版本 9 起需要）：交叉编译的 minimap2.exe 放进 r-engine\bin\，run-r.ps1 设 EDITR_MINIMAP2 指向它
+bash "$ROOT/infra/windows/build-minimap2.sh"
+mkdir -p "$STAGE/r-engine/bin"
+cp "$DIST/minimap2/minimap2.exe" "$DIST/minimap2/LICENSE-minimap2.txt" "$STAGE/r-engine/bin/"
 
 echo "== 标签打印服务（Python，装到 app\\labelprint）"
 rsync -a --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.venv' --exclude 'data' --exclude 'preview' --exclude 'docs' \

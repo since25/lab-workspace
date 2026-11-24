@@ -34,6 +34,8 @@ bash infra/windows/build-bundle.sh
 
 输出 `dist/bundle/`：`app.zip`（应用，含网页、分析服务与标签打印服务）、`deploy/`（脚本）、`runtime/`（Node、PostgreSQL、R 安装文件与 R 包离线仓库，Python 嵌入版与标签服务依赖包）。该机国际下载不稳定，所有运行环境都在开发机下载后拷过去，安装过程不访问外网。
 
+纳米孔读段比对器 minimap2（方法版本 9 起需要）由 `build-bundle.sh` 调 `infra/windows/build-minimap2.sh` 在开发机交叉编译：从官方 GitHub 取 minimap2 2.31 与 zlib 1.3.1 源码（核对固定的 SHA-256），用 mingw-w64 静态链接成单个 `minimap2.exe`（只依赖 Windows 10 自带的系统库），缓存在 `dist/minimap2/`，放进 `app.zip` 的 `r-engine\bin\`。开发机需先 `brew install mingw-w64`。
+
 ## 3. 首次安装
 
 1. 把 `dist/bundle/` 整个拷到目标机 `C:\lab-workspace\incoming\`。
@@ -80,6 +82,7 @@ bash infra/windows/build-bundle.sh
 - PowerShell 5.1：含中文的 `.ps1` 必须是 UTF-8 带 BOM；多行代码不要用 `Rscript -e` 传参。
 - 不支持 Docker / WSL2；国际下载不稳定，运行环境一律在开发机下载。
 - 纳米孔分析（2026-11-18 起）在分析服务之外另起 `Rscript R/nanopore_worker.R` 子进程，并按 `EDITR_INDEL_CORES`（默认 CPU 核数减 1、最多 3）起同数量的 R 工作进程，每个都加载 Biostrings；2026-11-18 在 windows-wg（8 GB）实测 3 核时 R 进程合计峰值约 1.8 GB、56 管 37 秒，5 核会因可提交内存不足失败，不要调高 `EDITR_INDEL_CORES`；同时只跑一批。子进程失败时原因写进 `r-engine.log`。上传会多解出每管的 `fastq/`，临时目录占用随之增加（按 24 小时清理）。
+- 纳米孔方法版本 9（2026-11-24 同步，**尚未部署**）起读段比对调用外部程序 **minimap2**：分析服务按环境变量 `EDITR_MINIMAP2` 或 `PATH` 找 `minimap2.exe`，找不到时每管报错、整批读不出。安装包自带交叉编译的 `app\r-engine\bin\minimap2.exe`（见第 2 节），`run-r.ps1` 在 `lab.env` 没设 `EDITR_MINIMAP2` 时自动指向它；后台计算子进程与并行工作进程都继承这个环境变量。这个 exe 在 windows-wg 上的运行与内存占用还没验证。
 
 ## 9. 本地开发
 

@@ -90,8 +90,43 @@ stopifnot(ra$reads == 10, ra$with_deletion == 4)                   # 与锚样�
 ref_amp <- nano_indel_reference(Filter(function(s) s$slot == "9", nano_read_package(root)), GUIDE,
                                 amplicon = hub_amp, amplicon_offset = g_off)
 stopifnot(ref_amp$sequence == AMPLICON)                             # 不超出 consensus 两端
+# 方法版本 6（2026-11-20）：guide 处已被编辑、定不出窗口时，仍按 consensus 两端在扩增子上量出产物边界，
+# 参考不伸出产物外——此前按 flank 截，伸出去的那段让「片段跨度 ≥ 参考 × 0.9」把整管读段滤光（读不出）。
+edited <- AMPLICON; substr(edited, nchar(LEFT) + 6L, nchar(LEFT) + 7L) <- "TT"   # guide 第 6、7 位 C→T
+stopifnot(!grepl(GUIDE, edited, fixed = TRUE))
+for (cons in list(edited, nano_reverse_complement(edited))) {
+  r6 <- nano_indel_reference(list(list(slot = "E", consensus = cons)), GUIDE, amplicon = hub_amp, amplicon_offset = g_off)
+  stopifnot(r6$sequence == AMPLICON, r6$anchored_on == "E")         # 正反交付都裁回产物范围
+}
+lost <- nano_indel_reference(list(list(slot = "X", consensus = strrep("A", 60))), GUIDE, amplicon = hub_amp, amplicon_offset = g_off)
+stopifnot(nchar(lost$sequence) == nchar(hub_amp), lost$anchored_on == "")   # 两端都对不上：仍按 flank 截（扩增子只有这么长）
 bad_off <- nano_indel_rows(root, with_amp(off = g_off + 1L))$samples[["9"]]
 stopifnot(grepl("差 .* 个碱基", bad_off$error))                      # 采纳的位点与 guide 对不上：说清楚，不猜
+
+# 方法版本 9（2026-11-22，TASK-184）：厂商 consensus 两端带约 25 nt 非基因组尾巴（引物尾巴 / 接头），
+# 读段两端也带着它。此前按 consensus 两侧长度裁扩增子，参考在两侧各多伸出 25 nt 产物外的基因组，
+# 读段只盖得住 60/110 < 0.9，整管被滤光。现在参考裁回产物（= AMPLICON），读段全数计入。
+# 尾巴与扩增子相邻那一位刻意不同（genome_left 以 C 收尾、genome_right 以 C 开头），免得逐位延时偶然多延。
+TAIL_L <- paste0(strrep("TTGA", 6), "A"); TAIL_R <- paste0("A", strrep("AGTT", 6))   # 各 25 nt
+stopifnot(nchar(TAIL_L) == 25, nchar(TAIL_R) == 25)
+tailed <- function(s) paste0(TAIL_L, s, TAIL_R)
+write_sample(root, "TL", tailed(AMPLICON))
+write_fastq(root, "TL", padded(tailed(c(rep(AMPLICON, 6), rep(with_del(AMPLICON, 26, 3), 4)))))
+ref_tl <- nano_indel_reference(Filter(function(s) s$slot == "TL", nano_read_package(root)), GUIDE,
+                               amplicon = hub_amp, amplicon_offset = g_off)
+stopifnot(ref_tl$anchored_on == "TL", ref_tl$sequence == AMPLICON)  # 定得出窗口：不再带上尾巴那 25 nt
+rtl <- nano_indel_rows(root, list(list(file = "TL", detections = list(c(det(GUIDE),
+  list(amplicon = hub_amp, amplicon_guide_offset = g_off))))))$samples[["TL"]]
+stopifnot(is.null(rtl$error), rtl$reads == 10, rtl$with_deletion == 4)   # 读段全数计入，不被整管滤光
+# 定不出窗口（guide 处已编辑）且带尾巴、正反交付：同样裁回产物范围
+for (cons in list(tailed(edited), nano_reverse_complement(tailed(edited)))) {
+  r9 <- nano_indel_reference(list(list(slot = "E", consensus = cons)), GUIDE, amplicon = hub_amp, amplicon_offset = g_off)
+  stopifnot(r9$sequence == AMPLICON, r9$anchored_on == "E")
+}
+# 端头是测序错（不是尾巴）：逐位延到错处为止，参考略短于产物但仍盖住 guide，不伸出产物外
+noisy <- AMPLICON; substr(noisy, 2, 2) <- "T"                       # 第 2 位 C→T 的测序错
+sp <- nano_consensus_span_on_amplicon(noisy, hub_amp)
+stopifnot(sp$start0 == nchar(genome_left) + 2L, sp$end == nchar(genome_left) + nchar(AMPLICON))
 
 # ---- 进结果：长表与 summary 五列 ----
 long <- nano_indel_long_df(out, c("27#T1", "9"))
@@ -121,13 +156,13 @@ stopifnot(is.null(nano_indel_job_status("never_submitted")))          # 没提�
 seen <- character(0)
 progress_rows <- nano_indel_rows(root, rows, progress = function(d, t) seen <<- c(seen, sprintf("%d/%d", d, t)),
                                 cores = 1)
-stopifnot(identical(seen, c("0/5", "1/5", "2/5", "3/5", "4/5", "5/5"))) # 逐管算：每算完一管报一次；99 不在包里不算
+stopifnot(identical(seen, c("0/5", "1/5", "3/5", "4/5", "5/5")))   # 逐管算：每算完一管报一次（27 号管两条检测一起算完，方法版本 5 按管比对）；99 不在包里不算
 
 # 按管并行（2026-11-06）：结果与逐管顺序算逐字节相同，进度按「一轮几管」报
 stopifnot(identical(nano_indel_rows(root, rows, cores = 1)$samples, out))
 seen <- character(0)
 par_rows <- nano_indel_rows(root, rows, progress = function(d, t) seen <<- c(seen, sprintf("%d/%d", d, t)), cores = 2)
-stopifnot(identical(par_rows$samples, out), identical(seen, c("0/5", "2/5", "4/5", "5/5")))
+stopifnot(identical(par_rows$samples, out), identical(seen, c("0/5", "3/5", "5/5")))
 
 st <- nano_indel_job_start("job_a", root, rows)
 stopifnot(isTRUE(st$ok))

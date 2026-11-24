@@ -193,3 +193,29 @@ nano_wait_analyze <- function(status_fn, sid, timeout = 60) {
   }
   stop("后台分析超时")
 }
+
+# ── 扫描检测用的合成数据（2026-11-22，OT 位点扫描）──────────────────────────────
+# 一个 59 nt 的 OT 位点扩增子（窗口只有 19 nt，凸起位点的窗口不一定 20），与上面 60 nt 的 on-target 扩增子并排用。
+# 全是占位序列，不含任何真实位点。tests/test_nanopore_scan.R 与金样脚本共用。
+SCAN_LEFT <- "GATCTGAGCTATCGGAATCC"; SCAN_WINDOW <- "AGTCGATTCCAGGTACTCG"; SCAN_RIGHT <- "TGACCAGTTGCAAGTCTAGG"
+SCAN_AMPLICON <- paste0(SCAN_LEFT, SCAN_WINDOW, SCAN_RIGHT)   # 59；窗口里的 C 在第 4 / 9 / 10 / 16 / 18 位
+SCAN_OFFSET <- nchar(SCAN_LEFT)
+
+# n 条全长读段（两侧各加接头、质量 40）；edits 是 list(list(index0 = 参考上 0 起位置, bases = 每条读段在那一位的碱基向量)),
+# deleted 是 list(list(index0 = 位置, n = 前几条读段在这一位缺失))。
+scan_make_reads <- function(sequence, n, edits = list(), deleted = list()) {
+  lapply(seq_len(n), function(k) {
+    s <- strsplit(sequence, "")[[1]]
+    for (e in edits) if (k <= length(e$bases) && !is.na(e$bases[k])) s[e$index0 + 1L] <- e$bases[k]
+    for (d in deleted) if (k <= d$n) s[d$index0 + 1L] <- ""
+    s <- paste(s, collapse = "")
+    padded <- paste0(READ_PAD_L, s, READ_PAD_R)
+    list(pos = 0L, cigar = sprintf("%dS%dM%dS", nchar(READ_PAD_L), nchar(s), nchar(READ_PAD_R)),
+         seq = padded, qual = rep(40L, nchar(padded)))
+  })
+}
+# 具名条数 → 前 sum(x) 条各是什么碱基，其余 NA（不改）
+scan_bases <- function(n, ...) { x <- c(...); c(rep(names(x), x), rep(NA, n - sum(x))) }
+scan_write_reads <- function(root, slot, reads, ref_len = nchar(AMPLICON)) {
+  write_bam(file.path(root, slot, "Bam", paste0(slot, ".sort.bam")), ref_len, reads)
+}

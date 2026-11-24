@@ -39,10 +39,10 @@ D2a <- pick_del(58, 2); D4b <- pick_del(86, 4); DOUT <- pick_del(10, 3); DX <- p
 I1 <- list(after = 80, seq = pick_ins(80, 1)); I3 <- list(after = 64, seq = pick_ins(64, 3))
 IX <- list(after = 88, seq = pick_ins(88, 1))
 # ROI 外的事件，坐标换算错了会被挪进 ROI（deletion() 是读段坐标、insertion() 是参考坐标）
-DFAR <- pick_del(20, 26); IFAR <- list(after = 97, seq = pick_ins(97, 3))
+DFAR <- pick_del(25, 10); IFAR <- list(after = 97, seq = pick_ins(97, 3))
 IEARLY <- list(after = 30, seq = pick_ins(30, 3)); DLATE <- pick_del(97, 3)
 I2A <- list(after = 30, seq = pick_ins(30, 3)); I2B <- list(after = 96, seq = pick_ins(96, 1))   # 记在第 97 位，ROI 外
-stopifnot(DFAR + 25 < 56)
+stopifnot(DFAR + 9 < 56)
 stopifnot(D26 <= 56, D26 + 25 >= 56)                       # 26 bp 缺失跨过 ROI 左边界
 target_pos <- 75L; target_to <- setdiff(c("A", "C", "G", "T"), chars[target_pos])[1]
 
@@ -58,7 +58,8 @@ design <- c(
   list(list(dels = list(c(DX, 1)), ins = list(IX))),         # 一删一插
   list(list(dels = list(c(D2a, 2), c(D4b, 4)))),             # 两段缺失，总长 6
   rep(list(list(dels = list(c(DOUT, 3)))), 2),                # 缺失在 ROI 外
-  list(list(dels = list(c(DFAR, 26)), ins = list(IFAR))),     # 前面大缺失、后面插入，都在 ROI 外
+  list(list(dels = list(c(DFAR, 10)), ins = list(IFAR))),     # 前面缺失、后面插入，都在 ROI 外
+  # （方法版本 5：离参考末端不到 20 位的大缺失 minimap2 会软剪切而不记缺失，所以这里放在第 25 位附近、10 bp）
   list(list(dels = list(c(DLATE, 3)), ins = list(IEARLY))),     # 前面插入、后面缺失，都在 ROI 外
   list(list(ins = list(I2A, I2B)))                           # 两段插入，第二段紧贴 ROI 外
 )
@@ -148,5 +149,79 @@ stopifnot(rc0$summary$reads == 5, rc0$summary$with_deletion == 0, nrow(rc0$spect
           identical(names(rc0$spectrum), c("length", "reads", "fraction")))
 s0 <- nano_indel_sample_summary(rc0)
 stopifnot(s0$with_deletion == 0, sum(s0$length_counts) == 0, sum(s0$center_counts) == 0)
+
+# ── 方法版本 5：一管多扩增子按片段归属（TASK-159）；方法版本 7：同一读段同一扩增子只取读段上最靠前的一份 ──
+REF_B <- rand(150); GUIDE_B <- substr(REF_B, 66, 85)
+rc_s <- function(x) as.character(reverseComplement(DNAString(x)))
+mid <- function(x) substr(x, 16, nchar(x) - 15)                      # 去掉 make_read 两头的接头
+del_a <- make_read(dels = list(c(D3, 3)))
+mix <- data.frame(seq = c(
+  rep(make_read(), 4),                                               # 4 条单份 A
+  paste0(rand(15), mid(make_read()), rand(8), mid(del_a), rand(15)), # A+A：一份干净、一份带 3 bp 缺失
+  paste0(rand(15), mid(make_read()), rand(8), rc_s(mid(make_read())), rand(15)),   # A + 反向 A
+  paste0(rand(15), REF_B, rand(15)),                                 # 单份 B
+  paste0(rand(15), mid(make_read()), rand(8), REF_B, rand(15)),      # A+B
+  paste0(rand(15), rand(150), rand(15))                              # 对不上任何参考
+), mean_q = 38, stringsAsFactors = FALSE)
+mr <- nano_indel_run_multi(mix, list(A = list(ref = REF, guide = GUIDE), B = list(ref = REF_B, guide = GUIDE_B)), "fastq")
+stopifnot(mr$A$summary$reads == 7)                                   # 4 + 1 + 1 + 1：方法版本 7 起 A+A 只给 A 一份
+stopifnot(mr$B$summary$reads == 2)                                   # 单份 B + A+B 里那份 B
+stopifnot(all(mr$A$position$Depth == 7), all(mr$B$position$Depth == 2))
+stopifnot(sum(mr$A$per_read$del_len == 3L) == 0)                     # A+A 里带缺失的是第二份：只取靠前那份，缺失不计（取的是位置、不是得分）
+stopifnot(mr$A$copies$detected_copies == 9, mr$A$copies$read_copies == 7)   # 检出 9 份（含 A+A 多出的 2 份），计入 7 份
+stopifnot(mr$A$copies$contributing_reads == 7, mr$A$copies$concatemer_reads == 3)   # A+A、A+反向A、A+B
+stopifnot(mr$B$copies$contributing_reads == 2, mr$B$copies$concatemer_reads == 1)
+stopifnot(mr$A$filtered[["too_short"]] == 1)                         # 对不上任何参考的那条
+# summary 两列：一行一个扩增子
+ss <- list(A = nano_indel_sample_summary(c(mr$A, list(roi_sequence = ""))),
+           B = nano_indel_sample_summary(c(mr$B, list(roi_sequence = ""))))
+cols <- nano_indel_summary_cols(data.frame(Table_Name = c("A", "B"), stringsAsFactors = FALSE), ss)
+stopifnot(identical(cols$Read_Copies, c(7L, 2L)), identical(cols$Indel_Reads, c(7L, 2L)), identical(cols$Detected_Copies, c(9L, 2L)))
+stopifnot(identical(cols$Concatemer_Read_Rate, c(round(3 / 7 * 100, 2), 50)))
+# 只有一个扩增子时，B 的读段不会被硬凑到 A 上
+only_a <- nano_indel_run(mix, REF, GUIDE, "fastq")
+stopifnot(only_a$summary$reads == 7, only_a$filtered[["too_short"]] == 2)
+
+# 同一扩增子上的两个窗口（一管两个 guide）：不互相抢读段，两条都拿到全部拷贝；同一段读段不重复算串联
+G1 <- substr(REF, 40, 59); G2 <- substr(REF, 90, 109)
+win <- nano_indel_run_multi(mix, list(W1 = list(ref = substr(REF, 1, 130), guide = G1),
+                                      W2 = list(ref = substr(REF, 21, 150), guide = G2)), "fastq")
+stopifnot(win$W1$summary$reads == 7, win$W2$summary$reads == 7)
+stopifnot(win$W1$copies$concatemer_reads == 2, win$W2$copies$concatemer_reads == 2)   # A+A、A+反向A（这里没放 B 参考，A+B 只算 1 份）
+
+# 大缺失：220 nt 参考上缺 120 bp（比一侧侧翼还长），整份照计、缺失长度记全
+REF_L <- rand(220); G_L <- substr(REF_L, 101, 120)
+big <- paste0(substr(REF_L, 1, 50), substr(REF_L, 171, 220))
+big_reads <- data.frame(seq = c(rep(paste0(rand(15), REF_L, rand(15)), 3), rep(paste0(rand(15), big, rand(15)), 2)),
+                        mean_q = 38, stringsAsFactors = FALSE)
+rb <- nano_indel_run(big_reads, REF_L, G_L, "fastq")
+stopifnot(rb$summary$reads == 5, sum(rb$per_read$del_len == 120L) == 2, near(rb$summary$with_deletion, 2 / 5))
+
+# 短扩增子串联：接缝处的跨接缝假比对不能多算一份、也不能带出假缺失（2026-11-19 合成演示包里实测出过 2 份）
+set.seed(3)
+aa <- vapply(1:60, function(i) paste0(rand(12), AMPLICON, rand(6), AMPLICON, rand(12)), "")
+ra <- nano_indel_run(data.frame(seq = aa, mean_q = 38, stringsAsFactors = FALSE), AMPLICON, "GGTTACCCGTAAGCTTGACA", "fastq")   # 合成包的 guide（本文件的 GUIDE 已另作他用）
+stopifnot(ra$copies$read_copies == 60, ra$copies$detected_copies == 120, ra$copies$concatemer_reads == 60, ra$summary$with_deletion == 0)
+
+
+# 方法版本 7：同一读段、同一扩增子只取读段上位置最靠前的一份（与比对得分、方向无关）。
+# A+A（同向、一正一反）、三份、混合扩增子都只给 A 一份；A+B 各给一份。
+set.seed(9)
+reads_v7 <- data.frame(seq = c(
+  paste0(rand(15), mid(del_a), rand(8), mid(make_read()), rand(15)),                                        # A+A，靠前那份带 3 bp 缺失 → 缺失计入
+  paste0(rand(15), mid(make_read()), rand(8), rc_s(mid(del_a)), rand(15)),                                  # A + 反向 A，靠后那份带缺失 → 缺失不计
+  paste0(rand(15), mid(make_read()), rand(8), mid(make_read()), rand(8), mid(make_read()), rand(15)),       # 三份同向
+  paste0(rand(15), mid(make_read()), rand(8), rc_s(mid(make_read())), rand(8), mid(make_read()), rand(15)), # 两正一反
+  paste0(rand(15), mid(make_read()), rand(8), mid(make_read()), rand(8), REF_B, rand(15)),                  # A+A+B
+  paste0(rand(15), REF_B, rand(8), mid(make_read()), rand(8), rc_s(mid(make_read())), rand(15)),            # B+A+反向 A
+  make_read()                                                                                               # 单份 A
+), mean_q = 38, stringsAsFactors = FALSE)
+v7 <- nano_indel_run_multi(reads_v7, list(A = list(ref = REF, guide = GUIDE), B = list(ref = REF_B, guide = GUIDE_B)), "fastq")
+stopifnot(v7$A$summary$reads == 7, all(v7$A$position$Depth == 7))        # 每条读段给 A 一份
+stopifnot(v7$B$summary$reads == 2, all(v7$B$position$Depth == 2))        # A+A+B、B+A+反向A 各给 B 一份
+stopifnot(v7$A$copies$detected_copies == 15, v7$A$copies$read_copies == 7)   # 2+2+3+3+2+2+1 份检出，计入 7
+stopifnot(v7$B$copies$detected_copies == 2, v7$B$copies$read_copies == 2)
+stopifnot(v7$A$copies$concatemer_reads == 6, v7$B$copies$concatemer_reads == 2)   # 串联读段数不因取一份而变
+stopifnot(sum(v7$A$per_read$del_len == 3L) == 1)                         # 只有靠前那份带缺失的那条算数
 
 cat("test_nanopore_indel: OK\n")

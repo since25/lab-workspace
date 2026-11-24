@@ -5,6 +5,8 @@ $Root = 'C:\lab-workspace'
 $log = 'E:\lab-workspace\logs\r-engine.log'
 Get-Content "$Root\config\lab.env" | ForEach-Object { if ($_ -match '^\s*([A-Z_]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] } }
 Set-Location "$Root\app\r-engine"
+# 纳米孔读段比对器：随安装包放在 app\r-engine\bin\；lab.env 里另设了 EDITR_MINIMAP2 时以 lab.env 为准
+if (-not $env:EDITR_MINIMAP2 -and (Test-Path "$Root\app\r-engine\bin\minimap2.exe")) { $env:EDITR_MINIMAP2 = "$Root\app\r-engine\bin\minimap2.exe" }
 while ($true) {
   "[$(Get-Date -f 'yyyy-MM-dd HH:mm:ss')] 启动分析服务" | Add-Content -Path $log -Encoding UTF8
   cmd /c "`"$Root\R\bin\Rscript.exe`" start.R >> `"$log`" 2>&1"

@@ -139,6 +139,8 @@ BAM 头显示厂商用 `minimap2 -ax map-ont --MD --secondary=no` 把这一簇�
 | 目标位深度 0 | 目标位没有读段覆盖（深度 0） | 样本 |
 | 一致性序列长度与这批不符 | 原文案不变 | 配置/坐标 |
 
+> 2026-11-24 更新：已同步 EditR_wang 方法版本 9，读段比对器换成 minimap2，口径变化见 `docs/decisions.md`。
+>
 > 2026-11-18 更新：lab-workspace 已同步 EditR_wang 方法版本 4——编辑率改由读段（优先 fastq，其次 BAM）比对到同一条参考得出，不再读厂商频率表 / BAM 逐位计数；下面 5.3 中的 `Data_Source` / `Data_Note` 两列已去掉，改为 `Indel_*` 五列。本节其余内容保留为 BAM 取数的历史证据。
 
 ### 5.3 各端的接入

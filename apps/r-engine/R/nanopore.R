@@ -68,9 +68,34 @@ nano_reverse_complement <- function(sequence) {
 
 # 从一支 guide 料上取来的位点声明。**位点模型就是这两格**（用户 2026-09-19 拍板不扩）：
 # 目标位是人设计时定的，旁观位可有可无。窗口里其余每一位不需要声明——它们是测出来的。
+#
+# ## 扫描模式（2026-11-22，OT 脱靶位点全窗口扫描，Hub docs/editr-spacer-scan.md 5.4）
+#
+# `window_mode = "scan"` 时这条检测**没有目标位、没有产物**：`design_sequence` 是位点在基因组上的连续序列，
+# `edit_from` 是人选的参考碱基，窗口里**每一个**等于它的位置都要测。此时 `target_site` / `edit_to` /
+# `bystander_site` 一律不看（给了也不用），返回的 spec 带 `scan = TRUE`、`target_site = NA`、`edit_to = ""`。
+# 不带 `window_mode`（NULL）的行为与此前逐字相同——缺目标位仍报「位点声明不合法」。
+# 注意 `window_mode` 只认 "scan"：别的值（含空串、拼错）一律报错，不退回目标位模式——静默变成另一种模式是反目标。
 nano_guide_spec <- function(design_sequence, target_site, edit_from, edit_to,
-                            bystander_site = NULL) {
+                            bystander_site = NULL, window_mode = NULL) {
   design <- toupper(trimws(as.character(design_sequence %||% "")))
+  if (!is.null(window_mode)) {
+    if (!identical(as.character(window_mode), "scan")) {
+      stop(sprintf("window_mode 只认 \"scan\"，收到「%s」。不带这个键才是目标位模式。",
+                   paste(as.character(window_mode), collapse = ",")))
+    }
+    if (!nzchar(design)) stop("扫描检测没有 guide（位点的基因组连续序列），定不出窗口在哪。")
+    if (!grepl("^[ACGT]+$", design)) stop("扫描检测的 guide 含 ACGT 以外的字符（比对串的 - 要先去掉）。")
+    base <- toupper(trimws(as.character(edit_from %||% "")))
+    if (length(base) != 1 || !(base %in% c("A", "C", "G", "T"))) {
+      stop("扫描检测没有参考碱基（target_base 要是 A / C / G / T 之一），不知道测哪些位。")
+    }
+    if (!grepl(base, design, fixed = TRUE)) {
+      stop(sprintf("窗口里没有「%s」位点，扫描测不了任何位置（检查人选的参考碱基是否选对）。", base))
+    }
+    return(list(design_sequence = design, target_site = NA_integer_, edit_from = base, edit_to = "",
+                bystander_site = NULL, scan = TRUE))
+  }
   if (!nzchar(design)) stop("这支料没有设计序列，定不出 guide 窗口在哪。")
   site <- suppressWarnings(as.integer(target_site))
   if (length(site) != 1 || is.na(site) || site < 1 || site > nchar(design)) {
@@ -90,14 +115,67 @@ nano_guide_spec <- function(design_sequence, target_site, edit_from, edit_to,
        bystander_site = bys)
 }
 
+# 一条派发检测 → 位点声明。**所有按检测取 spec 的地方都走这一个入口**，扫描与目标位两种模式的分流只写在这里。
+#
+# 扫描检测（`window_mode == "scan"`）必带四个键：`guide`（窗口序列）、`target_base`（参考碱基）、
+# `amplicon` 与 `amplicon_guide_offset`（窗口在扩增子里的 0 起位置，Hub 已定位好、送的是正向）。
+# `amplicon_source` 只给人看，缺了不拦。缺任何一个必填键都**当场报错**，不退回目标位模式、也不猜。
+# 扫描检测给了 `target_position` / `edited_base` 也一律不用（契约里本来就不送）。
+nano_detection_spec <- function(d) {
+  # 注意 取检测的字段一律用 `[[ ]]`（精确匹配），不用 `$`：`$` 会部分匹配——扫描检测没有 target_position，
+  # 缺 `target` 时 `d$target` 会唯一匹配到 `target_base`；缺 `amplicon` 时会匹配到 `amplicon_guide_offset`。
+  if (is.null(d[["window_mode"]])) {
+    return(nano_guide_spec(d[["guide"]], d[["target_position"]], d[["target_base"]], d[["edited_base"]],
+                           d[["bystander_position"]]))
+  }
+  spec <- nano_guide_spec(d[["guide"]], NULL, d[["target_base"]], NULL, NULL, window_mode = d[["window_mode"]])
+  amplicon <- toupper(trimws(as.character(d[["amplicon"]] %||% "")))
+  offset <- suppressWarnings(as.integer(d[["amplicon_guide_offset"]] %||% NA))
+  if (!nzchar(amplicon) || length(offset) != 1 || is.na(offset)) {
+    stop("扫描检测缺扩增子（amplicon / amplicon_guide_offset）：窗口里的位点序列定不了参考位置，不猜。")
+  }
+  glen <- nchar(spec$design_sequence)
+  if (offset < 0 || offset + glen > nchar(amplicon) ||
+      !identical(substr(amplicon, offset + 1L, offset + glen), spec$design_sequence)) {
+    stop("扫描检测的扩增子与 guide 对不上：amplicon_guide_offset 处取出来的不是这条位点序列。")
+  }
+  spec
+}
+
 # ── 读文件 ───────────────────────────────────────────────────────────────
 
-# 一致性序列。**头一行那几个字段一个都不收**，见文件头。
-nano_read_consensus <- function(path) {
-  lines <- readLines(path, warn = FALSE, encoding = "UTF-8")
-  lines <- trimws(lines)
-  lines <- lines[nzchar(lines) & !startsWith(lines, ">")]
-  toupper(paste(lines, collapse = ""))
+# 一致性序列：一个 fasta 里**每条记录各是一个簇**，返回 list(list(sequence, reads), …)。
+# 头一行的字段不收进结果（见文件头）；只读 `num`（这一簇的读段数）在挑簇打平时当次序，用完即丢。
+# 注意 方法版本 8 以前这里把多条记录粘成一条：一管多簇交付包里那份「合并文件」被拼成一条
+#    假 consensus，页面照样显示成功、每管只剩十几条读段（Hub docs/editr-nanopore-multi-cluster.md）。
+nano_read_clusters <- function(path) {
+  lines <- trimws(readLines(path, warn = FALSE, encoding = "UTF-8"))
+  lines <- lines[nzchar(lines)]
+  heads <- which(startsWith(lines, ">"))
+  if (length(heads) == 0) {
+    return(if (length(lines)) list(list(sequence = toupper(paste(lines, collapse = "")), reads = NA_integer_)) else list())
+  }
+  ends <- c(heads[-1] - 1L, length(lines))
+  out <- list()
+  for (k in seq_along(heads)) {
+    body <- if (ends[k] > heads[k]) lines[(heads[k] + 1L):ends[k]] else character(0)
+    num <- regmatches(lines[heads[k]], regexpr("num:[0-9]+", lines[heads[k]]))
+    out[[length(out) + 1L]] <- list(sequence = toupper(paste(body, collapse = "")),
+                                    reads = if (length(num)) as.integer(sub("num:", "", num)) else NA_integer_)
+  }
+  Filter(function(c) nzchar(c$sequence), out)
+}
+
+# 一管 Sequences/ 下所有 fasta 的所有记录，按序列去重（合并文件与单簇文件重复的那份只留一次）。
+nano_sample_clusters <- function(directory) {
+  out <- list()
+  for (f in nano_all_files(directory, ".fasta")) {
+    for (c in nano_read_clusters(f)) {
+      seen <- vapply(out, function(o) identical(o$sequence, c$sequence), logical(1))
+      if (!any(seen)) out[[length(out) + 1L]] <- c
+    }
+  }
+  out
 }
 
 # 频率表 / 可疑位点表 → data.frame（全字符列）。空文件 → 0 行。
@@ -129,10 +207,16 @@ nano_read_table <- function(path) {
   df
 }
 
+# 注意 排序一律 radix（按字节，与服务器语言设置无关）。方法版本 8 以前用默认 sort()：
+#    zh_CN 与 C 两种语言设置下 `_1.fasta` 与 `.fasta` 谁在前不一样，同一个包两台机器取到的文件不同。
+nano_all_files <- function(directory, suffix) {
+  if (!dir.exists(directory)) return(character(0))
+  hits <- sort(list.files(directory, pattern = paste0("\\", suffix, "$"), full.names = TRUE), method = "radix")
+  hits[file.exists(hits) & !dir.exists(hits)]
+}
+
 nano_only_file <- function(directory, suffix) {
-  if (!dir.exists(directory)) return(NULL)
-  hits <- sort(list.files(directory, pattern = paste0("\\", suffix, "$"), full.names = TRUE))
-  hits <- hits[file.exists(hits) & !dir.exists(hits)]
+  hits <- nano_all_files(directory, suffix)
   if (length(hits) == 0) NULL else hits[1]
 }
 
@@ -266,15 +350,16 @@ nano_read_package <- function(root, counts = TRUE) {
   samples <- list()
   for (slot in nano_sort_slots(dirs)) {
     directory <- file.path(root, slot)
-    seq_file <- nano_only_file(file.path(directory, NANO_SEQ_DIR), ".fasta")
-    if (is.null(seq_file)) next
+    if (is.null(nano_only_file(file.path(directory, NANO_SEQ_DIR), ".fasta"))) next
     freq_file <- nano_only_file(file.path(directory, NANO_FREQ_DIR), ".csv")
     sus_file <- nano_only_file(file.path(directory, NANO_SUS_DIR), ".csv")
     bam_file <- nano_only_file(file.path(directory, NANO_BAM_DIR), ".bam")
-    consensus <- nano_read_consensus(seq_file)
+    # 方法版本 8：每管读出全部簇；`consensus` 先放第一个簇，按 guide 挑簇在分组之后做（nano_pick_clusters）。
+    clusters <- nano_sample_clusters(file.path(directory, NANO_SEQ_DIR))
+    consensus <- if (length(clusters)) clusters[[1]]$sequence else ""
     if (!counts) {
       samples[[length(samples) + 1]] <- list(
-        slot = slot, consensus = consensus, frequency = data.frame(),
+        slot = slot, consensus = consensus, clusters = clusters, frequency = data.frame(),
         suspicious = if (is.null(sus_file)) data.frame() else nano_read_table(sus_file),
         source = "", data_note = "")
       next
@@ -296,6 +381,7 @@ nano_read_package <- function(root, counts = TRUE) {
     samples[[length(samples) + 1]] <- list(
       slot = slot,
       consensus = consensus,
+      clusters = clusters,
       frequency = if (is.null(bam)) frequency else bam,
       suspicious = if (is.null(sus_file)) data.frame() else nano_read_table(sus_file),
       source = if (is.null(bam)) "频率表" else "BAM",
@@ -319,6 +405,115 @@ nano_package_root <- function(extracted) {
     if (looks_like_order(d)) return(d)
   }
   extracted
+}
+
+# ── (0) 挑簇：一管多个扩增子时，按这支 guide 挑对的那条一致性序列（方法版本 8）──────────
+#
+# 有的交付包一管混了几个扩增子，Sequences/ 下每簇一个 fasta、另有一个多记录的合并文件。
+# 版本 8 以前每管只取排序第一个文件，挑到别的扩增子就整批「定不出窗口」。
+# 规则（Hub docs/editr-nanopore-multi-cluster.md 拍板）——**不要求 guide 原样出现**，高效率时 guide 会整段突变：
+#   · 有参比（Hub 扩增子或本地贴的参比）：每个簇与参比按共有 15 碱基短序列计分，命中的短序列须盖住参比上
+#     guide 的位置；取最高分，并列取读段数多的。不需要锚样本。
+#   · 没参比：先按 guide 错配数（只算替换，正反链都试）最少的簇定锚；其余样本的簇与锚簇 guide 两侧序列按
+#     共有短序列打分。整批 guide 都大缺失时挑不出锚，交给 nano_locate_window 报「定不出窗口」并提示贴参比。
+# 一管只有一个簇时什么都不变。挑不出（分数全为 0）时保留原来那条，让后面照旧报错，不猜。
+NANO_PICK_K <- 15L
+# 锚簇 guide 最多错几位（替换）。注意 这不是「对上了」的判据：一管十来个簇、正反两条链上几千个窗口，
+# 毫不相干的 guide 也能碰到错 3–4 位的（2026-11-20 拿 37 条 guide 库对一个真包量过）。
+# 真正的闸门在后面的 nano_locate_window——它要有样本逐字匹配上 guide 才定得了窗口；有逐字匹配的簇时它错 0 位、
+# 必然当锚。所以这个阈值只决定「没有逐字匹配时挑哪个簇」，那种情况没参比本来就报定不出窗口。
+NANO_PICK_GUIDE_MAX_MISMATCH <- 6L
+NANO_PICK_FLANK <- 100L              # 没参比时取锚簇 guide 两侧各多少 nt 打分
+
+nano_kmers <- function(s, k = NANO_PICK_K) {
+  n <- nchar(s)
+  if (n < k) character(0) else unique(substring(s, seq_len(n - k + 1L), seq_len(n - k + 1L) + k - 1L))
+}
+
+# guide 在一条序列上最少错几位（只算替换），返回 list(mismatch, start0, reversed)；序列比 guide 短返回 NULL。
+# start0 是在「按 guide 方向摆正后的序列」上的 0 起位置。
+nano_guide_best_hit <- function(sequence, guide) {
+  g <- nchar(guide); n <- nchar(sequence)
+  if (n < g) return(NULL)
+  gb <- strsplit(guide, "", fixed = TRUE)[[1]]
+  idx <- outer(seq_len(n - g + 1L), seq_len(g) - 1L, "+")
+  best <- NULL
+  for (rev in c(FALSE, TRUE)) {
+    sb <- strsplit(if (rev) nano_reverse_complement(sequence) else sequence, "", fixed = TRUE)[[1]]
+    mm <- rowSums(matrix(sb[idx], nrow = nrow(idx)) != matrix(gb, nrow = nrow(idx), ncol = g, byrow = TRUE))
+    i <- which.min(mm)
+    if (is.null(best) || mm[i] < best$mismatch) best <- list(mismatch = mm[i], start0 = i - 1L, reversed = rev)
+  }
+  best
+}
+
+# 分数最高的簇；并列取读段数多的，再并列按文件里的先后。全为 0 返回 NULL。
+nano_best_cluster <- function(clusters, scores) {
+  if (!length(clusters) || max(scores) <= 0) return(NULL)
+  reads <- vapply(clusters, function(c) if (is.na(c$reads %||% NA)) -1L else as.integer(c$reads), integer(1))
+  clusters[[order(-scores, -reads, seq_along(scores))[1]]]
+}
+
+# 与参比的共有短序列数；命中的短序列在参比上须盖住 guide（1 起闭区间 [gs, ge]），否则记 0。正反链取高。
+nano_cluster_ref_score <- function(sequence, ref_kmers, gs, ge, k = NANO_PICK_K) {
+  best <- 0L
+  for (s in c(sequence, nano_reverse_complement(sequence))) {
+    pos <- match(nano_kmers(s, k), ref_kmers)
+    pos <- pos[!is.na(pos)]
+    if (length(pos) && min(pos) <= gs && max(pos) + k - 1L >= ge) best <- max(best, length(pos))
+  }
+  best
+}
+
+nano_flank_score <- function(sequence, flank_kmers) {
+  max(sum(nano_kmers(sequence) %in% flank_kmers),
+      sum(nano_kmers(nano_reverse_complement(sequence)) %in% flank_kmers))
+}
+
+# 返回同样的 samples，每管 `consensus` 换成挑中的簇。`amplicon` / `amplicon_offset` 与派发行同义
+# （本地贴的参比也走这两个键）；给得不合法就当没参比，nano_indel_reference 会照旧报越界。
+nano_pick_clusters <- function(samples, guide_seq, amplicon = NULL, amplicon_offset = NULL) {
+  guide_seq <- toupper(trimws(guide_seq %||% ""))
+  multi <- vapply(samples, function(s) length(s$clusters %||% list()) > 1, logical(1))
+  if (!any(multi) || !nzchar(guide_seq)) return(samples)
+  amplicon <- toupper(trimws(as.character(amplicon %||% "")))
+  off <- suppressWarnings(as.integer(amplicon_offset %||% NA))
+  glen <- nchar(guide_seq)
+  use <- function(s, picked) { if (!is.null(picked)) s$consensus <- picked$sequence; s }
+
+  if (nzchar(amplicon) && !is.na(off) && off >= 0 && off + glen <= nchar(amplicon)) {
+    # 要的是短序列在参比上的位置，所以不去重（match 取第一次出现）
+    n <- nchar(amplicon)
+    rk <- substring(amplicon, seq_len(n - NANO_PICK_K + 1L), seq_len(n - NANO_PICK_K + 1L) + NANO_PICK_K - 1L)
+    return(lapply(samples, function(s) {
+      cl <- s$clusters %||% list()
+      if (length(cl) < 2) return(s)
+      use(s, nano_best_cluster(cl, vapply(cl, function(c) nano_cluster_ref_score(c$sequence, rk, off + 1L, off + glen), integer(1))))
+    }))
+  }
+
+  # 没参比：全批所有簇里 guide 错配最少的那个当锚
+  anchor <- NULL
+  for (i in seq_along(samples)) for (c in samples[[i]]$clusters %||% list()) {
+    h <- nano_guide_best_hit(c$sequence, guide_seq)
+    if (is.null(h) || h$mismatch > NANO_PICK_GUIDE_MAX_MISMATCH) next
+    better <- is.null(anchor) || h$mismatch < anchor$hit$mismatch ||
+      (h$mismatch == anchor$hit$mismatch && (c$reads %||% -1L) > (anchor$cluster$reads %||% -1L))
+    if (isTRUE(better)) anchor <- list(sample = i, cluster = c, hit = h)
+  }
+  if (is.null(anchor)) return(samples)
+  a <- anchor$cluster$sequence
+  if (anchor$hit$reversed) a <- nano_reverse_complement(a)
+  s0 <- anchor$hit$start0
+  flank_kmers <- c(nano_kmers(substr(a, max(1L, s0 - NANO_PICK_FLANK + 1L), s0)),
+                   nano_kmers(substr(a, s0 + glen + 1L, min(nchar(a), s0 + glen + NANO_PICK_FLANK))))
+  lapply(seq_along(samples), function(i) {
+    s <- samples[[i]]
+    cl <- s$clusters %||% list()
+    if (i == anchor$sample) return(use(s, anchor$cluster))
+    if (length(cl) < 2) return(s)
+    use(s, nano_best_cluster(cl, vapply(cl, function(c) nano_flank_score(c$sequence, flank_kmers), integer(1))))
+  })
 }
 
 # ── ① 定窗口：整包一次 ───────────────────────────────────────────────────
@@ -345,7 +540,9 @@ nano_locate_window <- function(samples, guide) {
   }
   if (length(hits) == 0) {
     stop("这批交付包里没有任何一个样本能匹配上这支料的设计序列——多半是挑错了料，",
-         "或者这个包不是这段扩增子的。先人工核对，不要往下算。")
+         "或者这个包不是这段扩增子的。先人工核对，不要往下算。",
+         "如果整批在 guide 处都被编辑过（例如大缺失），没有参比就定不出窗口：本地上传请贴参比序列，",
+         "Hub 派发请先在 guide 库采纳扩增子。")
   }
   keys <- vapply(hits, function(h) h$key, character(1))
   counts <- table(keys)[unique(keys)]                 # 按先出现的顺序，which.max 并列取第一个
@@ -416,7 +613,12 @@ nano_read_site <- function(sample, window, guide, site, reversed) {
     row_number = index + 1L,
     depth = depth,
     counts = counts,
-    edited_fraction = nano_fraction(count(guide$edit_to), depth),
+    # 扫描模式没有产物：这一位的「编辑率」取**总编辑率**＝ 1 - 窗口参考碱基占比（分母是深度、含缺失）。
+    # 参考碱基取设计序列在这一位的碱基；可编辑位上它就是 `edit_from`，口径与 nano_site_quality 的
+    # total_non_reference 完全一致。热图与 raw 表的 Edit_Rate 因此在扫描里是总编辑率。
+    edited_fraction = if (isTRUE(guide$scan)) {
+      nano_fraction(depth - count(substr(guide$design_sequence, site, site)), depth)
+    } else nano_fraction(count(guide$edit_to), depth),
     deleted_fraction = deleted,
     inserted_fraction = inserted,
     # 要不要把这一位的 indel 摆出来让人看一眼。**不是判定。**
@@ -471,6 +673,24 @@ nano_analyse <- function(samples, guide) {
       if (!is.null(r)) readings[[as.character(site)]] <- r
     }
     result$window <- unname(readings)
+    if (isTRUE(guide$scan)) {
+      # 扫描：没有目标位，**可测位点**（窗口里等于参考碱基的那些）有读段覆盖才算测出来。
+      # 全窗口没有一行读值 = 与目标位模式同一句（频率表被截断 / 读不出深度）；有读值但可测位点深度全 0 = 没有读段。
+      sites <- nano_editable_sites(guide)
+      covered <- vapply(result$window, function(w) w$site %in% sites && !is.na(w$depth) && w$depth > 0, logical(1))
+      if (length(result$window) == 0) {
+        result$skipped_reason <- if (nrow(sample$frequency) < window$amplicon_length) {
+          sprintf("厂商交付的频率表被截断（只有 %d 行 / 共 %d 行），窗口不在其中，且没有可用的 BAM（数据瑕疵，可要求厂商重发）",
+                  nrow(sample$frequency), window$amplicon_length)
+        } else {
+          "窗口那几行读不出深度"
+        }
+      } else if (!any(covered)) {
+        result$skipped_reason <- "窗口里的可测位点没有读段覆盖（深度 0）"
+      }
+      results[[length(results) + 1]] <- result
+      next
+    }
     result$target <- readings[[as.character(guide$target_site)]]
     if (!is.null(guide$bystander_site)) {
       result$bystander <- readings[[as.character(guide$bystander_site)]]
@@ -636,15 +856,62 @@ nano_site_quality <- function(reading, guide) {
   out
 }
 
+# 一位上的**总编辑率**（百分数）：100 - 参考碱基占深度的比例。分母是测序深度、**含缺失**，不分编辑方向、
+# 不区分 C→T / C→G。口径与 `nano_site_quality()$total_non_reference` 一字不差（那里要先有 edit_to，这里不要）；
+# 与一代测序同名口径**不可横比**。深度 0 / 读不出 → NA，不是 0。
+nano_total_edit_rate <- function(reading, reference_base) {
+  if (is.null(reading) || is.na(reading$depth) || reading$depth <= 0) return(NA_real_)
+  reference <- reading$counts[[reference_base]]
+  if (is.null(reference) || is.na(reference)) return(NA_real_)
+  100 - reference / reading$depth * 100
+}
+
+# 一个检测在窗口里**所有可编辑位**（参考碱基 == target_base 的位）上总编辑率的最大值与所在位点。
+# 所有纳米孔结果都出这两个数（2026-11-22，Hub docs/editr-spacer-scan.md 5.4）；扫描检测是它的主指标，
+# 目标位检测也出，口径不变。并列取靠前的一位（与 Top_Position 同一规则）。
+# 返回 list(rate = 两位小数或 NA, label = "C7" 或 NA, reading = 那一位的读值或 NULL)。
+nano_max_total_edit <- function(window, guide) {
+  none <- list(rate = NA_real_, label = NA_character_, reading = NULL)
+  if (length(window) == 0) return(none)
+  rates <- vapply(window, function(w) nano_total_edit_rate(w, guide$edit_from), numeric(1))
+  if (all(is.na(rates))) return(none)
+  top <- which.max(rates)
+  list(rate = round(rates[top], 2), label = paste0(guide$edit_from, window[[top]]$site), reading = window[[top]])
+}
+
+# 扫描检测没有目标位，「测序深度」取**最高总编辑位点那一位**的深度（Max_Total_Edit_Rate 的分母，
+# 读者拿它判断这个最大值站不站得住）；算不出最高位（可测位点都没读段）时取窗口各位深度的中位数。
+#
+# **没有读段 → 深度 0，不是 NA**（用户 2026-11-22）：一管混 4–5 个扩增子，台账位点在这一管里常常没有读段，
+# 页面要写「深度 0」；两列最高总编辑率仍是 NA（读不出和没编辑是两回事）。「没有读段」指两种情况：
+# 这一管没有 fastq / BAM 文件，或读段比对后没有片段对上这条参考（过滤后没有读段）。
+# 读段文件读不出、计算进程意外退出这类**不知道有没有读段**的情形仍是 NA，Skipped_Reason 里写明原因。
+nano_scan_depth <- function(result, top) {
+  if (!is.null(top$reading)) return(as.integer(top$reading$depth))
+  if (length(result$window) == 0) {
+    return(if (nano_reason_is_no_reads(result$skipped_reason)) 0L else NA_integer_)
+  }
+  as.integer(floor(stats::median(vapply(result$window, function(w) as.numeric(w$depth), numeric(1)))))
+}
+
+nano_reason_is_no_reads <- function(reason) {
+  reason <- as.character(reason %||% "")[1]
+  identical(reason, NANO_NO_READS_REASON) || startsWith(reason, "过滤后没有读段")
+}
+
 # summary：一个 (样本, 检测) 一行。读不出的样本照样占一行，不静默消失。
 nano_summary_df <- function(results, table_names, guide, analysis_guide = guide$design_sequence) {
   rows <- lapply(seq_along(results), function(i) {
     r <- results[[i]]
     t <- r$target
     b <- r$bystander
+    scan <- isTRUE(guide$scan)
     window <- nano_editable_window(r, guide)
     window_rates <- vapply(window, function(w) nano_pct(w$edited_fraction), numeric(1))
-    top <- if (length(window_rates) && any(!is.na(window_rates))) which.max(window_rates) else NA_integer_
+    # 扫描没有产物：依赖目标位 / 产物的列都留 NA。注意 「列保留」只在这张数据框（与结果包 Excel）里成立；推送时 NA 整键省略，
+    # 全扫描批次每行都没有 Target_Position_Edit_Rate，Hub 靠它认「这是 EditR 结果表」，所以由 build_curate_payload 在 JSON 层补空串。
+    top <- if (scan) NA_integer_ else if (length(window_rates) && any(!is.na(window_rates))) which.max(window_rates) else NA_integer_
+    mt <- nano_max_total_edit(window, guide)
     # 副产物与纯度：**只剩 Top 位一份**（目标位那三列 2026-09-21 已换成四碱基占比）。
     # 旁观位只取编辑率，也照 Sanger（`R/data_processing.R`：Hub 那边旁观位只要两列）。
     pq <- if (is.na(top)) nano_site_quality(NULL, guide) else nano_site_quality(window[[top]], guide)
@@ -653,8 +920,8 @@ nano_summary_df <- function(results, table_names, guide, analysis_guide = guide$
     data.frame(
       Table_Name = table_names[i],
       Target_Base = guide$edit_from,
-      Edited_Base = guide$edit_to,
-      Target_Position = paste0(guide$edit_from, guide$target_site),
+      Edited_Base = if (scan) NA_character_ else guide$edit_to,
+      Target_Position = if (scan) NA_character_ else paste0(guide$edit_from, guide$target_site),
       Target_Position_Edit_Rate = if (is.null(t)) NA_real_ else nano_pct(t$edited_fraction),
       # 目标位上的四碱基占比（2026-09-21 换进来，替掉「总非参比 / 非预期替换 / 产物纯度」
       # 三列，与 Sanger 那条线同一次改动）。分母是深度，四项之和 = 100 - 缺失率。
@@ -668,6 +935,10 @@ nano_summary_df <- function(results, table_names, guide, analysis_guide = guide$
       Max_Edit_Rate = if (is.na(top)) NA_real_ else window_rates[top],
       Top_Position = if (is.na(top)) NA_character_ else paste0(guide$edit_from, window[[top]]$site),
       Top_Position_Edit_Rate = if (is.na(top)) NA_real_ else window_rates[top],
+      # 最高总编辑率与所在位（2026-11-22，OT 全窗口扫描）：窗口里所有可编辑位上 100 - 参考占比的最大值。
+      # 所有纳米孔结果都发；扫描检测只有这两个数是主指标。口径见 docs/metrics.md「最高总编辑率」。
+      Max_Total_Edit_Rate = mt$rate,
+      Top_Total_Edit_Position = mt$label,
       # Sanger 侧这一列 = 100 - 参比占比（`R/analysis.R:371`），与总非参比同值。
       # 原先写死成 NA，现在按同一定义真正填上。
       Non_Target_Edit_Rate_at_Top_Position = round2(pq$total_non_reference),
@@ -676,7 +947,7 @@ nano_summary_df <- function(results, table_names, guide, analysis_guide = guide$
       Analysis_Guide = analysis_guide,
       # 纳米孔独有的几列。Hub 存表时列名取并集，多出来的列直接进。
       Orientation = if (isTRUE(r$reversed)) "反向互补" else "正向",
-      Depth = if (is.null(t)) NA_integer_ else t$depth,
+      Depth = if (scan) nano_scan_depth(r, mt) else if (is.null(t)) NA_integer_ else t$depth,
       Target_Deletion_Rate = if (is.null(t)) NA_real_ else nano_pct(t$deleted_fraction),
       Target_Insertion_Rate = if (is.null(t)) NA_real_ else nano_pct(t$inserted_fraction),
       Suspicious_Sites = r$suspicious_count,
@@ -737,8 +1008,18 @@ nano_raw_df <- function(results, table_names) {
 # 同一支 guide（序列 + 位点 + 碱基都相同）的样本合成一组定一次窗口；
 # 一个样本目录有几条检测就出几行，Table_Name = 目录号（一条）或 `目录号#目标名`（多条）。
 nano_detection_key <- function(d) {
-  paste(toupper(trimws(d$guide %||% "")), d$target_position %||% "", d$bystander_position %||% "",
-        toupper(d$target_base %||% ""), toupper(d$edited_base %||% ""), sep = "|")
+  key <- paste(toupper(trimws(d$guide %||% "")), d$target_position %||% "", d$bystander_position %||% "",
+               toupper(d$target_base %||% ""), toupper(d$edited_base %||% ""), sep = "|")
+  # 2026-11-22：带 window_mode 的检测（扫描）与不带的**即使序列相同也不合并**——两者对读值的取法不同。
+  # 扫描检测的扩增子是台账快照里**逐检测**冻结的（同一个位点用不同引物对测，扩增子就不同），
+  # 所以扩增子与起点也进 key；否则第二个检测会静默拿第一个的扩增子当参考。
+  # 不带 window_mode 时 key 与此前逐字相同，既有分组与结果不变。
+  # 注意 扫描分支的字段用 `[[ ]]`（精确匹配）：`d$amplicon` 缺时会部分匹配到 `amplicon_guide_offset`。
+  if (!is.null(d[["window_mode"]])) {
+    key <- paste0(key, "|window_mode=", paste(as.character(d[["window_mode"]]), collapse = ","),
+                  "|", toupper(trimws(as.character(d[["amplicon"]] %||% ""))), "@", as.character(d[["amplicon_guide_offset"]] %||% ""))
+  }
+  key
 }
 
 # 把派发行归一、按检测分组。返回 list(groups, errors)；每组 list(detection, slots, table_names)。
@@ -754,7 +1035,7 @@ nano_detection_groups <- function(rows, slots) {
     if (!nzchar(slot)) next
     dets <- r$detections %||% list()
     if (length(dets) == 0) {
-      dets <- list(list(target = r$target %||% "", guide = r$guide %||% "",
+      dets <- list(list(target = r[["target"]] %||% "", guide = r[["guide"]] %||% "",
                         target_position = r$target_position, bystander_position = r$bystander_position,
                         target_base = r$target_base, edited_base = r$edited_base))
     }
@@ -772,7 +1053,8 @@ nano_detection_groups <- function(rows, slots) {
         next
       }
       key <- nano_detection_key(d)
-      table_name <- if (multi) paste0(r$slot, "#", d$target %||% "") else r$slot
+      # `[["target"]]` 不是 `$target`：`$` 会部分匹配，没有 target 的检测会取到 target_base（表名变成「管号#C」）
+      table_name <- if (multi) paste0(r$slot, "#", d[["target"]] %||% "") else r$slot
       g <- groups[[key]] %||% list(detection = d, slots = character(0), table_names = character(0))
       g$slots <- c(g$slots, r$slot)
       g$table_names <- c(g$table_names, table_name)
@@ -800,9 +1082,7 @@ nano_analyze_rows <- function(root, rows, reads = NULL, cores = 1L) {
   for (key in names(groups)) {
     g <- groups[[key]]
     d <- g$detection
-    guide <- tryCatch(
-      nano_guide_spec(d$guide, d$target_position, d$target_base, d$edited_base, d$bystander_position),
-      error = function(e) e)
+    guide <- tryCatch(nano_detection_spec(d), error = function(e) e)
     if (inherits(guide, "error")) {
       for (i in seq_along(g$slots)) {
         errors[[length(errors) + 1]] <- list(file = g$table_names[i], error = conditionMessage(guide),
@@ -810,7 +1090,8 @@ nano_analyze_rows <- function(root, rows, reads = NULL, cores = 1L) {
       }
       next
     }
-    group_samples <- unname(by_slot[g$slots])
+    # 与 nano_indel_rows 挑同一个簇（方法版本 8），方向判断才用得上对的那条一致性序列
+    group_samples <- nano_pick_clusters(unname(by_slot[g$slots]), d[["guide"]], d[["amplicon"]], d[["amplicon_guide_offset"]])
     gt <- reads$tables[g$table_names]
     ref_errors <- Filter(function(t) !is.null(t) && isTRUE(t$ref_error), gt)
     results <- if (length(ref_errors) && length(ref_errors) == length(g$table_names)) {
