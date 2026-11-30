@@ -59,6 +59,7 @@ bash infra/windows/build-bundle.sh
 ## 5. 日常检查
 
 - 网页与分析服务为常驻任务，`ExecutionTimeLimit` 必须为 `PT0S`（无限）；Windows 默认的 `PT72H` 会在三天后连同守护循环一起终止。安装脚本在注册这两个任务后显式取消时限；备份与 OA 同步任务保持各自原有时限。
+- 一键体检（开发机上运行，只读）：`bash infra/windows/remote-check.sh [期望版本]`。经 SSH 检查线上版本、健康接口、标签服务、三个常驻任务、数据库服务、最近备份、磁盘与内存、日志报错行数；退出码 0 通过、1 有失败项、2 连不上服务器。日志只计数不显示内容。
 - 健康检查：`http://<地址>:3000/api/v1/health` 返回 `{"status":"ok","db":true,"r_engine":true}`；标签服务在本机 `http://127.0.0.1:8080/api/status`，`version` 应与 `C:\lab-workspace\app\VERSION` 相同。
 - 服务状态：`schtasks /Query /TN LabWorkspace-Web`、`Get-Service lab-workspace-postgresql`。
 - 手动重启网页或分析服务：`schtasks /End /TN LabWorkspace-Web` 后 `schtasks /Run /TN LabWorkspace-Web`（R 同理）。
