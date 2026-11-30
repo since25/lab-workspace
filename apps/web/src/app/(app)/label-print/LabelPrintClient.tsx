@@ -7,7 +7,7 @@ import type { LabelTemplate } from "@/lib/label-templates";
 import type { TemplateKey } from "@/lib/label-sources";
 import type { CustomImportOptions, CustomImportPreview } from "@/lib/label-custom-csv";
 
-type SourceKey = "materials" | "freezer" | "assets" | "cells" | "custom";
+type SourceKey = "materials" | "freezer" | "freezer_box" | "assets" | "cells" | "custom";
 type Item = Record<string, string | number | boolean> & { id: number };
 type Field = { key: string; label: string };
 type Printer = { id: number; printer_key: string; name: string; enabled: boolean; is_default: boolean; ready?: boolean; reason?: string; jobs?: number; notes?: string };
@@ -23,6 +23,7 @@ const FALLBACK_MEDIA: Media = { dpi: 300, width_mm: 59.5, height_mm: 15.1, slot_
 const SOURCES: { key: SourceKey; label: string; hint: string }[] = [
   { key: "materials", label: "部门物料", hint: "采购入库的物料与试剂" },
   { key: "freezer", label: "冰箱样品", hint: "在库样品、项目号与位置" },
+  { key: "freezer_box", label: "冰箱盒子", hint: "盒子二维码，手机扫码存取" },
   { key: "assets", label: "固定资产", hint: "设备与台账资产" },
   { key: "cells", label: "细胞冻存", hint: "冻存管、代次与位置" },
   { key: "custom", label: "自定义批次", hint: "上传 Excel / CSV / 粘贴表格生成批次" },
@@ -32,11 +33,16 @@ const TEMPLATES: { key: string; label: string; hint: string }[] = [
   { key: "name-detail", label: "名称 + 字段", hint: "名称大字，其余逐行" },
   { key: "uniform", label: "等宽全字段", hint: "字号一致，更紧凑" },
   { key: "name-only", label: "仅名称", hint: "超大名称，货架/抽屉" },
+  { key: "qr-name", label: "二维码 + 盒名", hint: "手机扫码打开盒子页" },
 ];
+// 二维码模板只用于冰箱盒子，冰箱盒子只用二维码模板
+const templatesFor = (source: SourceKey) => TEMPLATES.filter((t) => (t.key === "qr-name") === (source === "freezer_box"));
+const defaultTemplate = (source: SourceKey) => (source === "freezer_box" ? "qr-name" : "name-detail");
 
 const DEFAULT_FIELDS: Record<SourceKey, string[]> = {
   materials: ["item_name", "spec_model"],
   freezer: ["name", "project_no", "sample_type"],
+  freezer_box: ["name", "position"],
   assets: ["asset_name", "asset_code", "spec_model"],
   cells: ["cell_name", "passage", "frozen_on", "location", "depositor"],
   custom: [],
@@ -118,7 +124,7 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
         nextSource === "custom" ? api<{ batches: CustomBatch[] }>("/api/v1/label-print/custom-batches") : Promise.resolve({ batches: [] }),
       ]);
       setCustoms(templateData.templates);
-      if (template.startsWith("custom:") && !templateData.templates.some((t) => `custom:${t.id}` === template)) { setTemplate("name-detail"); setTuning(null); setPreview(null); }
+      if (template.startsWith("custom:") && !templateData.templates.some((t) => `custom:${t.id}` === template)) { setTemplate(defaultTemplate(nextSource)); setTuning(null); setPreview(null); }
       setItems(itemData.items);
       if (nextSource === "custom") {
         setBatches(batchData.batches);
@@ -158,8 +164,23 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
   };
 
   // 初次进入页面加载；来源切换、搜索、翻页由交互显式触发。
-  // eslint-disable-next-line react-hooks/set-state-in-effect, react-hooks/exhaustive-deps
-  useEffect(() => { void load("materials", 1, 20); }, []);
+  // 从盒子页「打印标签」进入时带 ?source=freezer_box&id=<盒子编号>：直接切到冰箱盒子并选中该盒
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("source") === "freezer_box") {
+      const boxId = Number(sp.get("id"));
+      /* eslint-disable react-hooks/set-state-in-effect */
+      setSource("freezer_box");
+      setTemplate("qr-name");
+      setSelectedFields(DEFAULT_FIELDS.freezer_box);
+      if (Number.isSafeInteger(boxId) && boxId > 0) setSelected(new Set([boxId]));
+      /* eslint-enable react-hooks/set-state-in-effect */
+      void load("freezer_box", 1, 20);
+      return;
+    }
+    void load("materials", 1, 20);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function switchSource(next: SourceKey) {
     closeUpload();
@@ -169,7 +190,7 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
     setPreview(null);
     setByTubeCount(false);
     setSelectedFields(DEFAULT_FIELDS[next]);
-    setTemplate("name-detail");
+    setTemplate(defaultTemplate(next));
     setQ("");
     void load(next, 1, pageSize, "", selectedBatchId);
   }
@@ -657,7 +678,7 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
       <section className="panel">
         <div className="toolbar">
           <strong>模板</strong>
-          {TEMPLATES.map((t) => (
+          {templatesFor(source).map((t) => (
             <label key={t.key} style={{ display: "flex", gap: 6, alignItems: "center", marginRight: 12 }}>
               <input type="radio" name="template" style={{ minHeight: 0 }} checked={template === t.key} onChange={() => switchTemplate(t.key)} />
               {t.label}<span className="flag">{slotSize} mm</span><span className="muted">{t.hint}</span>
@@ -752,7 +773,7 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
               </button>)}
             </div>)}
             <button onClick={() => setTuning(null)} disabled={!styleChanged || busy === "print" || busy === "save"}>恢复默认</button>
-            {isAdmin && <button onClick={() => void saveTemplate()} disabled={busy !== "" || !previewReady}>存为新模板</button>}
+            {isAdmin && source !== "freezer_box" && <button onClick={() => void saveTemplate()} disabled={busy !== "" || !previewReady}>存为新模板</button>}
           </div>
           {!previewReady && <p className="muted" role="status">微调尚未完成预览，请等待更新；若更新失败，可点击「预览」重试。</p>}
           <h2>预览</h2>

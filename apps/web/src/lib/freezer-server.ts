@@ -168,7 +168,16 @@ export async function ownContainer(c: PoolClient, user: SessionUser, id: number)
   return r.rows[0] as Record<string, unknown> & { id: number; name: string };
 }
 
-export const SAMPLE_FIELDS = ["name", "project_no", "sample_type", "remarks"] as const;
+// 操作来源标记（写入审计日志，便于统计扫码与拍照识别的使用量）：
+// via = "qr" 表示从盒子二维码页操作；input = "text" | "ocr" 表示快速录入的文字来源。其余取值忽略。
+export function viaMeta(body: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (body.via === "qr") out.via = "qr";
+  if (body.input === "text" || body.input === "ocr") out.input = body.input;
+  return out;
+}
+
+export const SAMPLE_FIELDS =["name", "project_no", "sample_type", "remarks"] as const;
 export type SampleField = (typeof SAMPLE_FIELDS)[number];
 
 export function parseSampleInput(body: Record<string, unknown>, partial: boolean): Partial<Record<SampleField, string>> {

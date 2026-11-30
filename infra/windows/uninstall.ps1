@@ -1,9 +1,9 @@
-﻿# 卸载（回滚）：停止并移除计划任务（含标签打印服务）、防火墙规则、PostgreSQL 服务与自检快捷方式。
+﻿# 卸载（回滚）：停止并移除计划任务（含标签打印服务、识别服务）、防火墙规则、PostgreSQL 服务与自检快捷方式。
 # 数据（E:\lab-workspace\pgdata、backups、C:\labelprint\data 打印历史）与程序目录默认保留；确认不要后再手动删除：
 #   Remove-Item C:\lab-workspace, E:\lab-workspace -Recurse -Force
 $ErrorActionPreference = 'Continue'
 $Root = 'C:\lab-workspace'
-foreach ($t in @('LabWorkspace-Web', 'LabWorkspace-R', 'LabWorkspace-LabelPrint', 'LabWorkspace-Backup')) {
+foreach ($t in @('LabWorkspace-Web', 'LabWorkspace-R', 'LabWorkspace-LabelPrint', 'LabWorkspace-OCR', 'LabWorkspace-Backup')) {
   schtasks /End /TN $t 2>$null | Out-Null
   schtasks /Delete /TN $t /F 2>$null | Out-Null
 }

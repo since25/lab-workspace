@@ -1,8 +1,8 @@
 #!/bin/bash
 # 在开发机（macOS）上生成 windows-wg 安装包，输出到 dist/（已被 .gitignore 忽略）
-#   dist/bundle/app.zip      应用（网页独立构建、分析服务、标签打印服务、数据库迁移、脚本，共用一个 VERSION）——每次升级都要
+#   dist/bundle/app.zip      应用（网页独立构建、分析服务、标签打印服务、识别服务、数据库迁移、脚本，共用一个 VERSION）——每次升级都要
 #   dist/bundle/deploy/      安装与守护脚本
-#   dist/bundle/runtime/     Node / PostgreSQL / R / Python 运行环境与 R 包、Python 依赖——首次安装或依赖变化时才需要
+#   dist/bundle/runtime/     Node / PostgreSQL / R / Python 运行环境与 R 包、Python 依赖（标签服务、识别服务各一包）——首次安装或依赖变化时才需要
 # 用法：bash infra/windows/build-bundle.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -46,6 +46,8 @@ cp "$DIST/minimap2/minimap2.exe" "$DIST/minimap2/LICENSE-minimap2.txt" "$STAGE/r
 echo "== 标签打印服务（Python，装到 app\\labelprint）"
 rsync -a --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.venv' --exclude 'data' --exclude 'preview' --exclude 'docs' \
   "$ROOT/apps/labelprint/" "$STAGE/labelprint/"
+echo "== 识别服务（Python，装到 app\\ocr）"
+rsync -a --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.venv' --exclude 'tests' "$ROOT/apps/ocr/" "$STAGE/ocr/"
 git -C "$ROOT" rev-parse --short HEAD > "$STAGE/VERSION" 2>/dev/null || echo unknown > "$STAGE/VERSION"
 rm -f "$B/app.zip"
 (cd "$STAGE" && zip -qr "$B/app.zip" .)
@@ -69,6 +71,17 @@ if [ ! -s "$B/runtime/$PKG" ]; then
     --implementation cp --abi cp313 --only-binary=:all: --no-deps -r "$REQ"
   rm -rf "$STAGE/pypkgs/bin"; find "$STAGE/pypkgs" -name '__pycache__' -type d -prune -exec rm -rf {} +
   (cd "$STAGE/pypkgs" && zip -qr "$B/runtime/$PKG" .)
+fi
+
+# 识别服务依赖（含 PP-OCR 模型，约 110 MB）：同样按 Windows/CPython 3.13 下载，单独成包，清单一变才重装
+OREQ="$ROOT/apps/ocr/requirements-win.txt"
+OPKG="ocr-packages-$(shasum -a 256 "$OREQ" | cut -c1-8).zip"
+if [ ! -s "$B/runtime/$OPKG" ]; then
+  rm -f "$B"/runtime/ocr-packages-*.zip
+  python3 -m pip install -q --target "$STAGE/ocrpkgs" --platform win_amd64 --python-version 3.13 \
+    --implementation cp --abi cp313 --only-binary=:all: --no-deps -r "$OREQ"
+  rm -rf "$STAGE/ocrpkgs/bin"; find "$STAGE/ocrpkgs" -name '__pycache__' -type d -prune -exec rm -rf {} +
+  (cd "$STAGE/ocrpkgs" && zip -qr "$B/runtime/$OPKG" .)
 fi
 
 du -sh "$B/app.zip" "$B/runtime"

@@ -2,7 +2,7 @@ import { audit } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 import { query, withTransaction } from "@/lib/db";
 import { formatLocation, type ContainerPos } from "@/lib/freezer";
-import { ownerFilter, parseSampleInput, resolveTargetContainer } from "@/lib/freezer-server";
+import { ownerFilter, parseSampleInput, resolveTargetContainer, viaMeta } from "@/lib/freezer-server";
 import { HttpError, handle, ok, readJson, str } from "@/lib/http";
 
 const MAX_BATCH = 500;
@@ -77,6 +77,7 @@ export const POST = handle(async (req: Request) => {
   if (list.length > MAX_BATCH) throw new HttpError(400, `一次最多存入 ${MAX_BATCH} 管`);
   const samples = list.map((s) => parseSampleInput(s ?? {}, false));
   const storedOn = str(body.stored_on);
+  const via = viaMeta(body);
   if (storedOn && !/^\d{4}-\d{2}-\d{2}$/.test(storedOn)) throw new HttpError(400, "存入日期格式不正确");
   const result = await withTransaction(async (c) => {
     const { container: ct, warning } = await resolveTargetContainer(c, user, body, req);
@@ -89,7 +90,7 @@ export const POST = handle(async (req: Request) => {
         [user.id, ct.id, s.name, s.project_no, s.sample_type, s.remarks, storedOn || null]
       );
       out.push(r.rows[0].id);
-      await audit(user.id, "freezer_sample.create", "freezer_sample", r.rows[0].id, { name: s.name, to }, req, c);
+      await audit(user.id, "freezer_sample.create", "freezer_sample", r.rows[0].id, { name: s.name, to, ...via }, req, c);
     }
     return { ids: out, container_id: ct.id, warning };
   });

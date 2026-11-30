@@ -415,11 +415,36 @@ def test_custom_style_rejects_invalid_alignment(key, value):
 @pytest.mark.parametrize("overrides", [{}, {"name_align": "left", "detail_align": "left"}])
 def test_custom_style_left_alignment_preserves_bytes(template, overrides):
     rows = [
-        LabelRow(sample="示例耗材名称用于换行测试", note="物料编码：M-1；品牌：示例品牌"),
-        LabelRow(sample="示例耗材", note="示例字段内容用于检查多行文字对齐的效果"),
+        # qr 只有二维码模板使用，其余模板忽略
+        LabelRow(sample="示例耗材名称用于换行测试", note="物料编码：M-1；品牌：示例品牌", qr="http://10.0.0.1:3000/f/b/1"),
+        LabelRow(sample="示例耗材", note="示例字段内容用于检查多行文字对齐的效果", qr="http://10.0.0.1:3000/f/b/2"),
     ]
     style = render.custom_style(template, overrides)
     assert style["name_align"] == style["detail_align"] == "left"
     builtin = render.render_two_up(rows, "2026-10-23", template)
     custom = render.render_two_up(rows, "2026-10-23", template, style)
     assert custom.tobytes() == builtin.tobytes()
+
+
+def test_qr_name_template_draws_scannable_matrix_left_and_text_right():
+    """二维码 + 名称：左侧二维码逐模块与 segno 点阵一致，右侧有文字。"""
+    import segno
+    url = "http://10.0.0.1:3000/f/b/123"
+    row = LabelRow(sample="示例盒A", note="-80 1号 · 2层 · 3架", qr=url)
+    slot = render.render_two_up([row], "2026-11-30", "qr-name").crop((0, 0, render.SLOT_W, render.LABEL_H))
+    qr = render._qr_image(url, render.LABEL_H - 28)
+    matrix = list(segno.make(url, error="m", micro=False).matrix_iter(scale=1, border=0))
+    scale = qr.width // len(matrix)
+    assert scale >= 4
+    top = 14 + (render.LABEL_H - 28 - qr.height) // 2
+    for y, line in enumerate(matrix):
+        for x, dark in enumerate(line):
+            px = slot.getpixel((15 + x * scale + scale // 2, top + y * scale + scale // 2))
+            assert (px == 0) == bool(dark)
+    text_area = slot.crop((15 + qr.width + render.QR_GAP, 0, render.SLOT_W, render.LABEL_H))
+    assert 0 in text_area.getdata()
+
+
+def test_qr_name_template_requires_qr_content():
+    with pytest.raises(render.LabelTooLongError):
+        render.render_two_up([LabelRow(sample="无二维码")], "2026-11-30", "qr-name")

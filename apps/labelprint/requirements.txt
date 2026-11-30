@@ -1,5 +1,6 @@
 Flask
 Pillow
+segno
 openpyxl
 xlrd
 pywin32; sys_platform == "win32"

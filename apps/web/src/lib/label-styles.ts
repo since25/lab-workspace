@@ -9,4 +9,5 @@ export const BUILTIN_STYLES: Record<TemplateKey, LabelStyle> = {
   "name-detail": { name_pt: 34, detail_pt: 20, line_gap: 2, name_align: "left", detail_align: "left" },
   uniform: { name_pt: 22, detail_pt: 22, line_gap: 2, name_align: "left", detail_align: "left" },
   "name-only": { name_pt: 46, detail_pt: 20, line_gap: 2, name_align: "left", detail_align: "left" },
+  "qr-name": { name_pt: 30, detail_pt: 18, line_gap: 2, name_align: "left", detail_align: "left" },
 };

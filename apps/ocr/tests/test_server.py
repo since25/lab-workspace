@@ -1,0 +1,115 @@
+# -*- coding: utf-8 -*-
+import io
+import json
+import sys
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+from ocr import config, server
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+JPG = b"\xff\xd8\xff" + b"0" * 32
+
+
+@pytest.fixture()
+def base(monkeypatch):
+    srv = server.make_server("127.0.0.1", 0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+
+
+def fake_worker(monkeypatch, script: str):
+    monkeypatch.setattr(config, "WORKER_CMD", [sys.executable, "-c", script])
+
+
+def call(url, data=None):
+    req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_health_reports_version_and_engine(base, monkeypatch):
+    monkeypatch.setattr(server, "_engine_ok", None)
+    monkeypatch.setattr(config, "PYTHON", sys.executable)
+    status, body = call(base + "/health")
+    assert status == 200 and body["status"] == "ok" and body["version"] == config.VERSION
+    assert isinstance(body["engine"], bool)
+
+
+def test_ocr_returns_worker_blocks_and_passes_image_on_stdin(base, monkeypatch):
+    # 假识别进程：把收到的字节数当文字返回，证明照片经标准输入传入
+    fake_worker(monkeypatch, "import sys,json;d=sys.stdin.buffer.read();print('日志');"
+                             "print(json.dumps({'blocks':[{'text':str(len(d)),'box':[[0,0],[1,0],[1,1],[0,1]],'score':1}]}))")
+    status, body = call(base + "/ocr", JPG)
+    assert status == 200
+    assert body["blocks"][0]["text"] == str(len(JPG))
+
+
+def test_ocr_rejects_empty_and_non_image(base, monkeypatch):
+    fake_worker(monkeypatch, "raise SystemExit('不应被调用')")
+    assert call(base + "/ocr", b"")[0] == 400
+    status, body = call(base + "/ocr", b"GIF89a....")
+    assert status == 415 and "jpg" in body["error"]
+
+
+def test_ocr_rejects_oversized(base, monkeypatch):
+    monkeypatch.setattr(config, "MAX_BYTES", 10)
+    assert call(base + "/ocr", PNG)[0] == 413
+
+
+def test_worker_error_and_garbage_output(base, monkeypatch):
+    fake_worker(monkeypatch, "import json;print(json.dumps({'error':'识别失败：坏图'}))")
+    assert call(base + "/ocr", PNG) == (422, {"error": "识别失败：坏图"})
+    fake_worker(monkeypatch, "print('not json')")
+    assert call(base + "/ocr", PNG)[0] == 500
+
+
+def test_worker_timeout(base, monkeypatch):
+    monkeypatch.setattr(config, "WORKER_TIMEOUT", 1)
+    fake_worker(monkeypatch, "import time;time.sleep(5)")
+    assert call(base + "/ocr", PNG)[0] == 504
+
+
+def test_requests_are_serialized(monkeypatch):
+    """同一时间只跑一个识别子进程。"""
+    fake_worker(monkeypatch, "import time,json;time.sleep(0.3);print(json.dumps({'blocks':[]}))")
+    active, peak = [0], [0]
+    real_run = server.subprocess.run
+
+    def counting_run(*a, **k):
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        try:
+            return real_run(*a, **k)
+        finally:
+            active[0] -= 1
+
+    monkeypatch.setattr(server.subprocess, "run", counting_run)
+    threads = [threading.Thread(target=server.run_worker, args=(PNG,)) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak[0] == 1
+
+
+def test_real_engine_reads_printed_text():
+    """装了识别库时，用真实模型识别一张合成的打印体图片（无识别库时跳过）。"""
+    pytest.importorskip("rapidocr")
+    from PIL import Image, ImageDraw, ImageFont
+    from ocr import worker
+
+    img = Image.new("RGB", (700, 120), "white")
+    ImageDraw.Draw(img).text((20, 30), "HEK293-sgA   P2025-01", font=ImageFont.load_default(size=44), fill="black")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    texts = " ".join(b["text"] for b in worker.recognize(buf.getvalue()))
+    assert "HEK293" in texts and "P2025-01" in texts

@@ -1,0 +1,3 @@
+rapidocr
+onnxruntime
+pytest  # 本机测试用

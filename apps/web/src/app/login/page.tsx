@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { api, errText } from "@/lib/client";
+import { safeNext } from "@/lib/next-path";
 
 export default function LoginPage() {
   const [error, setError] = useState("");
@@ -17,7 +18,8 @@ export default function LoginPage() {
         method: "POST",
         body: JSON.stringify({ username: f.get("username"), password: f.get("password") }),
       });
-      window.location.href = "/";
+      // 扫码等场景带 next 参数：登录后回到原页面
+      window.location.href = safeNext(new URLSearchParams(window.location.search).get("next"));
     } catch (err) {
       setError(errText(err));
       setBusy(false);

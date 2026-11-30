@@ -2,7 +2,7 @@ import { audit } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { formatLocation, type ContainerPos } from "@/lib/freezer";
-import { CONTAINER_SQL, resolveTargetContainer } from "@/lib/freezer-server";
+import { CONTAINER_SQL, resolveTargetContainer, viaMeta } from "@/lib/freezer-server";
 import { HttpError, handle, ok, readJson, str } from "@/lib/http";
 
 const MAX_BATCH = 500;
@@ -20,6 +20,7 @@ export const POST = handle(async (req: Request) => {
   const action = str(body.action);
   if (action !== "remove" && action !== "move") throw new HttpError(400, "不支持的操作");
   const note = str(body.note);
+  const via = viaMeta(body);
 
   const result = await withTransaction(async (c) => {
     const rows = (
@@ -48,7 +49,7 @@ export const POST = handle(async (req: Request) => {
         [targets.map((r) => r.id)]
       );
       for (const r of targets) {
-        await audit(user.id, "freezer_sample.remove", "freezer_sample", r.id, { name: r.name, from: fromOf(r), note }, req, c);
+        await audit(user.id, "freezer_sample.remove", "freezer_sample", r.id, { name: r.name, from: fromOf(r), note, ...via }, req, c);
       }
       return { done: targets.length, skipped: rows.length - targets.length, warning: "" };
     }
@@ -63,7 +64,7 @@ export const POST = handle(async (req: Request) => {
       [targets.map((r) => r.id), containerId]
     );
     for (const r of targets) {
-      await audit(user.id, "freezer_sample.move", "freezer_sample", r.id, { name: r.name, from: fromOf(r), to, note }, req, c);
+      await audit(user.id, "freezer_sample.move", "freezer_sample", r.id, { name: r.name, from: fromOf(r), to, note, ...via }, req, c);
     }
     return { done: targets.length, skipped: rows.length - targets.length, container_id: containerId, warning };
   });

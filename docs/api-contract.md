@@ -92,6 +92,9 @@
 - `GET /freezer/samples/:id/history`：流转历史（本人、admin、有「冰箱总览」权限者；样品在公共容器里时所有人）
 - `GET /freezer/owners`：全部人员视图的存放人筛选项（admin 或有「冰箱总览」权限者）
 - `POST /freezer/samples/batch`：`{ids, action: remove|move, note?, container_id? | new_container?}`
+- `POST /freezer/samples`、`POST /freezer/samples/batch` 可另带 `via: "qr"`（从盒子二维码页操作）与 `input: "text" | "ocr"`（快速录入的来源），只写入操作记录，便于统计使用量
+- `GET /freezer/containers/:id/scan`：盒子二维码页数据。`access` 为 `owner`（自己的盒子）、`shared`（公共盒）、`view`（管理员或「冰箱总览」只读看别人的）、`limited`（普通成员看别人的，只返回盒子名、位置、主人，`samples` 为 `null`）；另返回 `can_store`、`can_print`、`ocr`（拍照识别是否启用）与在库样品（含 `mine`）。盒子不存在 `404`「这个盒子已不在系统里」
+- `POST /freezer/ocr`：拍照识别，`multipart/form-data` 字段 `image`（jpg/png，≤10 MB）；转给本机识别服务后按「行列还原」整理成快速录入文本行 `{lines: string[]}`。未启用 `503`、格式不对 `415`、排队过多 `429`
 
 ## 留言板
 
@@ -108,7 +111,7 @@
 - `POST /admin/users`
 - `PATCH /admin/users/:id`：启用/停用、角色、`freezer_view_all`（冰箱总览）、`label_print_enabled`（标签打印可见性）、显示名、重置密码（停用或重置后该用户现有登录失效）
 - `GET /admin/audit-logs`
-- `GET /label-print/items`：按 `source` 分页返回可打印记录、字段与表格列白名单。`source` 取 `materials`（部门物料）、`freezer`（冰箱在库样品）、`assets`（固定资产）；参数 `q`、`page`、`page_size`（默认 20，最多 100），返回 `total`、`page`、`page_size`；未开通标签打印的账号返回 403。部门物料与固定资产的展示部门沿用各自页面的配置；冰箱样品普通成员只能取自己的，管理员或有「冰箱总览」权限的账号可取全部。
+- `GET /label-print/items`：按 `source` 分页返回可打印记录、字段与表格列白名单。`source` 取 `materials`（部门物料）、`freezer`（冰箱在库样品）、`freezer_box`（冰箱盒子，打二维码标签）、`assets`（固定资产）；参数 `q`、`page`、`page_size`（默认 20，最多 100），返回 `total`、`page`、`page_size`；未开通标签打印的账号返回 403。部门物料与固定资产的展示部门沿用各自页面的配置；冰箱样品普通成员只能取自己的，管理员或有「冰箱总览」权限的账号可取全部。
 - `GET /label-print/printers`：返回启用的全局打印机及通过本机标签服务查询到的状态。
 - `GET /label-print/media`：代理标签服务的 `/api/media`，返回纸张与单格尺寸（毫米、dpi、列数），页面用于模板规格标注和等比预览外框。
 - `POST /label-print/preview`：`{source, ids, fields, template}`，生成预览位图；不打印。`template` 取 `name-detail`（名称大字 + 字段逐行，默认）、`uniform`（全字段等宽）、`name-only`（仅名称、超大字号）。工作台代理到标签服务时带 `layout:"two-up"` 与同一个 `template`：按选择顺序两两排入 30×15 mm 双列标签纸，奇数最后一条落左列、右列留空。

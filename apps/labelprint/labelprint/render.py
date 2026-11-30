@@ -6,6 +6,7 @@
 """
 import re
 
+import segno
 from PIL import Image, ImageDraw, ImageFont
 
 from labelprint import fonts
@@ -58,11 +59,14 @@ SLOT_LINE_GAP = 2
 #   name-detail 名称 34pt（超宽自动缩到 18）、字段 20pt（缩到 13）
 #   uniform    名称与字段同为 22pt（缩到 16/13）
 #   name-only  只有名称，46pt（缩到 24），不排字段
+#   qr-name    左侧二维码（高度占满可用高度），右侧名称 30pt（缩到 14）+ 字段 18pt（缩到 12）；用于冰箱盒子
 TEMPLATES = {
     "name-detail": {"name_pt": 34, "name_min": 18, "detail_pt": 20, "detail_min": 13, "details": True},
     "uniform": {"name_pt": 22, "name_min": 16, "detail_pt": 22, "detail_min": 13, "details": True},
     "name-only": {"name_pt": 46, "name_min": 24, "detail_pt": 20, "detail_min": 13, "details": False},
+    "qr-name": {"name_pt": 30, "name_min": 14, "detail_pt": 18, "detail_min": 12, "details": True, "qr": True},
 }
+QR_GAP = 15  # 二维码与右侧文字的间距（点），约 3 个模块，兼作二维码右侧静区
 DEFAULT_TEMPLATE = "name-detail"
 
 # 自定义模板（工作台管理员在页面上调）的可调范围：名称/字段字号与字段行距（点）。
@@ -321,6 +325,24 @@ def _measure(lines: list[str], font, gap: int = 0) -> int:
     return len(lines) * _line_height(font) + (len(lines) - 1) * gap
 
 
+def _qr_image(data: str, max_size: int) -> Image.Image:
+    """按可用高度生成整数倍放大的二维码点阵（纠错 M 级，不含静区）。"""
+    if not data.strip():
+        raise LabelTooLongError("二维码内容为空")
+    code = segno.make(data.strip(), error="m", micro=False)
+    width = code.symbol_size(border=0)[0]
+    scale = max_size // width
+    if scale < 3:
+        raise LabelTooLongError("二维码内容太长，在标签上无法清晰打印")
+    img = Image.new("1", (width * scale, width * scale), 1)
+    draw = ImageDraw.Draw(img)
+    for y, row in enumerate(code.matrix_iter(scale=1, border=0)):
+        for x, dark in enumerate(row):
+            if dark:
+                draw.rectangle((x * scale, y * scale, (x + 1) * scale - 1, (y + 1) * scale - 1), fill=0)
+    return img
+
+
 def _render_compact_slot(row: LabelRow, template: str = DEFAULT_TEMPLATE,
                          style: dict | None = None, profile: LabelProfile | None = None) -> Image.Image:
     """渲染双列纸的一格。
@@ -341,6 +363,12 @@ def _render_compact_slot(row: LabelRow, template: str = DEFAULT_TEMPLATE,
     usable_w = prof.slot_w - 2 * margin_x
     usable_h = prof.slot_h - margin_top - margin_bottom
     name = row.sample.strip()
+    if style.get("qr"):
+        # 二维码贴左侧、垂直居中，文字区右移；四周留白由格内边距承担（不另加静区）
+        qr = _qr_image(row.qr, usable_h)
+        img.paste(qr, (margin_x, margin_top + (usable_h - qr.height) // 2))
+        margin_x += qr.width + QR_GAP
+        usable_w -= qr.width + QR_GAP
 
     details: list[str] = []
     if style["details"]:

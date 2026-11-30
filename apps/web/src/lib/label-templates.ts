@@ -1,6 +1,6 @@
 import { HttpError, str } from "./http";
 import type { MaterialQuery } from "./materials-list";
-import { parseSource, parseTemplate, sourceDef, TEMPLATES, type SourceKey, type TemplateKey } from "./label-sources";
+import { checkTemplateForSource, parseSource, parseTemplate, sourceDef, TEMPLATES, type SourceKey, type TemplateKey } from "./label-sources";
 import { ALIGNS, BUILTIN_STYLES, STYLE_LIMITS, type Align, type LabelStyle } from "./label-styles";
 export { ALIGNS, BUILTIN_STYLES, STYLE_LIMITS, type Align, type LabelStyle } from "./label-styles";
 
@@ -46,6 +46,8 @@ export function parseStyleOverride(value: unknown, base: LabelStyle): LabelStyle
 
 export function parseTemplateDraft(body: Record<string, unknown>): TemplateDraft {
   const source = parseSource(body.source);
+  // 冰箱盒子与二维码模板不开放自定义（label_templates 的来源与基础模板有数据库约束）
+  if (source === "freezer_box") throw new HttpError(400, "冰箱盒子不支持自定义模板");
   const name = str(body.name);
   if (!name || name.length > 40) throw new HttpError(400, "模板名称不能为空且不超过 40 字");
   const def = sourceDef(source);
@@ -66,13 +68,19 @@ export function parseTemplateDraft(body: Record<string, unknown>): TemplateDraft
   if (!fields.length) throw new HttpError(400, "请至少选择一个有效字段");
   return {
     source, name, fields,
-    base_template: parseTemplate(body.base_template),
+    base_template: parseBaseTemplate(body.base_template),
     name_pt: intIn(body.name_pt, STYLE_LIMITS.name_pt, "名称字号"),
     detail_pt: intIn(body.detail_pt, STYLE_LIMITS.detail_pt, "字段字号"),
     line_gap: intIn(body.line_gap, STYLE_LIMITS.line_gap, "行距"),
     name_align: parseAlign(body.name_align === undefined ? "left" : body.name_align, "名称对齐"),
     detail_align: parseAlign(body.detail_align === undefined ? "left" : body.detail_align, "字段对齐"),
   };
+}
+
+function parseBaseTemplate(value: unknown): TemplateKey {
+  const t = parseTemplate(value);
+  if (t === "qr-name") throw new HttpError(400, "「二维码 + 盒名」模板不支持自定义");
+  return t;
 }
 
 export async function listTemplates(db: MaterialQuery, source?: SourceKey) {
@@ -117,7 +125,9 @@ export async function resolveTemplate(db: MaterialQuery, source: SourceKey, body
     resolved.style = parseStyleOverride(body.style_override, resolved.style!) ?? resolved.style;
     return resolved;
   }
-  const template = parseTemplate(body.template);
+  // 冰箱盒子没传模板时默认用二维码模板
+  const template = parseTemplate(source === "freezer_box" && !str(body.template) ? "qr-name" : body.template);
+  checkTemplateForSource(source, template);
   const style = parseStyleOverride(body.style_override, BUILTIN_STYLES[template]);
   return { template, templateId: null, label: TEMPLATES.find((t) => t.key === template)?.label ?? template, ...(style ? { style } : {}) };
 }

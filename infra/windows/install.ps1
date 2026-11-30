@@ -3,8 +3,9 @@
 # 前提：已把安装包解压到 C:\lab-workspace\incoming\（含 app.zip、runtime\ 目录），
 #       本脚本位于 C:\lab-workspace\incoming\deploy\。
 # 做的事：装运行环境（Node / PostgreSQL / R 及 R 包，全部用本地文件，不依赖外网）→
-#         初始化数据库（仅首次）→ 停止网页、分析、标签打印三个服务 → 备份标签打印历史库 →
-#         更新应用文件（一个 app.zip 同时含网页、分析服务与标签打印服务）→ 装 Python 运行时与依赖 →
+#         初始化数据库（仅首次）→ 停止网页、分析、标签打印、识别四个服务 → 备份标签打印历史库 →
+#         更新应用文件（一个 app.zip 同时含网页、分析服务、标签打印服务与识别服务）→ 装 Python 运行时与依赖
+#         （标签打印与识别服务各用一份嵌入版 Python，依赖互不影响）→
 #         执行数据库迁移 → 注册开机自启任务 → 防火墙放行 3000 → 启动并做健康检查（两端版本号一致）。
 # 不做的事：不动 MariaDB（3306）；不删旧标签服务目录 C:\labelprint（data\ 历史库仍在原处，旧代码留作应急恢复），
 #           不改其防火墙规则 LabelPrint-In-TCP-8080（服务只监听本机，该规则不起作用）。
@@ -24,6 +25,7 @@ $WebPort  = 3000
 $RPort    = 8001
 $PgPort   = 5432
 $LpPort   = 8080
+$OcrPort  = 8002
 $LpData   = 'C:\labelprint\data'
 
 function Step($m) { "[$(Get-Date -f 'HH:mm:ss')] $m" }
@@ -39,7 +41,7 @@ function Run([string]$exe, [string[]]$argv) {
 }
 
 # ---------- 0. 端口占用检查（排除本系统自己的进程） ----------
-foreach ($p in @($WebPort, $RPort, $PgPort)) {
+foreach ($p in @($WebPort, $RPort, $PgPort, $OcrPort)) {
   $c = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($c) {
     $proc = (Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue).Path
@@ -110,6 +112,20 @@ if (-not (Test-Path $EnvFile)) {
   # 仅 SYSTEM 与管理员可读
   Run 'icacls' @("$Root\config", '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
 }
+# 后加的配置项：缺了才补，已有的不改（管理员手改过的值保留）
+$envText = Get-Content $EnvFile -Raw
+$add = @()
+if ($envText -notmatch '(?m)^\s*LAB_PUBLIC_URL=') {
+  # 盒子二维码里的网址：取本机单位内网（10.129.*）地址；取不到就不写，打印盒子标签时网页会提示管理员补
+  $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like '10.129.*' } | Select-Object -First 1).IPAddress
+  if ($ip) { $add += "LAB_PUBLIC_URL=http://${ip}:$WebPort" } else { Step '提示：没找到 10.129.* 内网地址，请在 lab.env 手动补 LAB_PUBLIC_URL=http://<内网地址>:3000 后重启网页服务' }
+}
+if ($envText -notmatch '(?m)^\s*OCR_ENABLED=') { $add += 'OCR_ENABLED=true' }
+if ($add.Count) {
+  Step "补充配置项：$(($add | ForEach-Object { $_.Split('=')[0] }) -join '、')"
+  if (-not $envText.EndsWith("`n")) { Add-Content -Path $EnvFile -Value '' -Encoding ASCII }
+  Add-Content -Path $EnvFile -Value $add -Encoding ASCII
+}
 $cfg = @{}
 Get-Content $EnvFile | ForEach-Object { if ($_ -match '^\s*([A-Z_]+)=(.*)$') { $cfg[$Matches[1]] = $Matches[2] } }
 $appPw = ([uri]$cfg.DATABASE_URL).UserInfo.Split(':')[1]
@@ -150,7 +166,7 @@ Remove-Item Env:\PGPASSWORD
 
 # ---------- 4. 应用文件 ----------
 Step '停止旧进程并更新应用文件'
-foreach ($t in @('LabWorkspace-Web', 'LabWorkspace-R', 'LabWorkspace-LabelPrint', 'LabelPrintService')) {
+foreach ($t in @('LabWorkspace-Web', 'LabWorkspace-R', 'LabWorkspace-LabelPrint', 'LabWorkspace-OCR', 'LabelPrintService')) {
   & { $ErrorActionPreference = 'SilentlyContinue'; schtasks /End /TN $t 2>$null } | Out-Null
 }
 # LabelPrintService 是并入本仓库前的独立标签服务任务（C:\labelprint\deploy\daemon.ps1 + 系统 Python），
@@ -197,6 +213,24 @@ if (-not (Test-Path $pkgMark) -or (Get-Content $pkgMark -Raw).Trim() -ne $pkgZip
 # 参数里不能带双引号：PowerShell 5.1 传给外部程序时会把它吞掉
 Run "$Root\python\python.exe" @('-c', 'import sys, flask, PIL, win32print; print(sys.version.split()[0], PIL.__version__)')
 
+# 识别服务（拍照识别）：另一份嵌入版 Python（python-ocr），依赖与标签服务分开，模型随依赖包自带、离线可用
+if (-not (Test-Path "$Root\python-ocr\python.exe")) {
+  Step '解压识别服务用的 Python 嵌入版'
+  $zip = Get-ChildItem "$Runtime\python-*-embed-amd64.zip" | Select-Object -First 1
+  Expand-Archive $zip.FullName -DestinationPath "$Root\python-ocr" -Force
+}
+$pth = Get-ChildItem "$Root\python-ocr\python3*._pth" | Select-Object -First 1
+Set-Content -Path $pth.FullName -Encoding ASCII -Value @("$($pth.BaseName).zip", '.', 'Lib\site-packages', '..\app\ocr', 'import site')
+$ocrZip = Get-ChildItem "$Runtime\ocr-packages-*.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $ocrZip) { throw "缺少 $Runtime\ocr-packages-*.zip，请把安装包的 runtime\ 一并拷来" }
+$ocrMark = "$Root\python-ocr\packages.txt"
+if (-not (Test-Path $ocrMark) -or (Get-Content $ocrMark -Raw).Trim() -ne $ocrZip.Name) {
+  Step "安装识别服务依赖 $($ocrZip.Name)（约 300 MB，需要几分钟）"
+  if (Test-Path "$Root\python-ocr\Lib\site-packages") { Remove-Item "$Root\python-ocr\Lib\site-packages" -Recurse -Force }
+  Expand-Archive $ocrZip.FullName -DestinationPath "$Root\python-ocr\Lib\site-packages" -Force
+  Set-Content -Path $ocrMark -Value $ocrZip.Name -Encoding ASCII
+}
+
 Step '执行数据库迁移'
 $env:DATABASE_URL = $cfg.DATABASE_URL
 $env:MIGRATIONS_DIR = "$Root\app\db\migrations"
@@ -209,8 +243,9 @@ $ps = 'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File'
 schtasks /Create /TN 'LabWorkspace-R'   /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR "$ps $Root\deploy\run-r.ps1" | Out-Null
 schtasks /Create /TN 'LabWorkspace-Web' /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR "$ps $Root\deploy\run-web.ps1" | Out-Null
 schtasks /Create /TN 'LabWorkspace-LabelPrint' /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR "$ps $Root\deploy\run-labelprint.ps1" | Out-Null
+schtasks /Create /TN 'LabWorkspace-OCR' /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR "$ps $Root\deploy\run-ocr.ps1" | Out-Null
 # 常驻服务取消计划任务默认的 72 小时运行上限，避免连同守护循环一起被终止。
-foreach ($t in @('LabWorkspace-R', 'LabWorkspace-Web', 'LabWorkspace-LabelPrint')) {
+foreach ($t in @('LabWorkspace-R', 'LabWorkspace-Web', 'LabWorkspace-LabelPrint', 'LabWorkspace-OCR')) {
   $task = Get-ScheduledTask -TaskName $t
   $task.Settings.ExecutionTimeLimit = 'PT0S'
   Set-ScheduledTask -TaskName $t -Settings $task.Settings | Out-Null
@@ -243,6 +278,7 @@ Step '启动服务'
 schtasks /Run /TN 'LabWorkspace-R' | Out-Null
 schtasks /Run /TN 'LabWorkspace-Web' | Out-Null
 schtasks /Run /TN 'LabWorkspace-LabelPrint' | Out-Null
+schtasks /Run /TN 'LabWorkspace-OCR' | Out-Null
 $ok = $false
 for ($i = 0; $i -lt 60; $i++) {
   Start-Sleep -Seconds 2
@@ -263,4 +299,13 @@ for ($i = 0; $i -lt 30; $i++) {
 if (-not $lp -or $lp.version -ne $version) { throw "标签打印服务未启动或版本不一致（期望 $version，实际 $($lp.version)），请查看 $Logs\labelprint.log" }
 $printerState = if ($lp.ready) { '打印机就绪' } else { "打印机未就绪：$($lp.reason)" }
 Step "标签打印服务已启动（版本 $version，$printerState）"
-Step "安装完成：http://<本机地址>:$WebPort  （网页、分析服务、标签打印服务版本均为 $version）"
+# 识别服务：接口应答且版本一致才算启动成功；识别库导入失败（多半缺 VC++ 运行库）只提示，不影响其他功能
+$oc = $null
+for ($i = 0; $i -lt 60; $i++) {
+  Start-Sleep -Seconds 2
+  try { $oc = Invoke-RestMethod -UseBasicParsing -TimeoutSec 150 "http://127.0.0.1:$OcrPort/health"; if ($oc.version -eq $version) { break } } catch {}
+}
+if (-not $oc -or $oc.version -ne $version) { throw "识别服务未启动或版本不一致（期望 $version，实际 $($oc.version)），请查看 $Logs\ocr.log" }
+$engineState = if ($oc.engine) { '识别库就绪' } else { '识别库无法加载，拍照识别暂不可用（多半缺 Microsoft Visual C++ 运行库），请查看 ocr.log' }
+Step "识别服务已启动（版本 $version，$engineState）"
+Step "安装完成：http://<本机地址>:$WebPort  （网页、分析、标签打印、识别服务版本均为 $version）"

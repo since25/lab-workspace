@@ -28,12 +28,12 @@ describe("标签来源与字段", () => {
     expect(() => parseSourceFields("custom", [])).toThrow("至少一个有效打印字段");
   });
 
-  it("五个来源各自声明字段，名称都可作为标题", () => {
+  it("六个来源各自声明字段，名称都可作为标题", () => {
     for (const source of SOURCES) {
       expect(source.fields.length).toBeGreaterThan(1);
       expect(source.columns.length).toBeGreaterThan(0);
     }
-    expect(SOURCES.map((s) => s.key)).toEqual(["materials", "freezer", "assets", "cells", "custom"]);
+    expect(SOURCES.map((s) => s.key)).toEqual(["materials", "freezer", "freezer_box", "assets", "cells", "custom"]);
   });
 });
 

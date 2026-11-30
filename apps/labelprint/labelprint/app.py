@@ -62,6 +62,7 @@ def _rows_from_json(payload):
             conc=str(item.get("conc", "")).strip(),
             ratio=str(item.get("ratio", "")).strip(),
             note=str(item.get("note", "")).strip(),
+            qr=str(item.get("qr", "")).strip(),
         ))
     return [r for r in rows if not r.is_empty()]
 

@@ -1,6 +1,7 @@
 # 线上（windows-wg）运行时依赖：随安装包分发，build-bundle.sh 按 Windows 平台下载后打进 runtime\。
 # 版本锁定为 2026-10-23 线上系统 Python 3.13.15 的 pip freeze，保证渲染（Pillow）与打印（pywin32）
 # 和已实物校准的环境一致。升级任何一项都要重新在目标机核对预览与出纸。
+# 2026-11-30 新增 segno（纯 Python 二维码，盒子二维码标签用），未改动其余版本。
 # pytest 及其依赖供 verify.bat 自检的「自动化测试套件」一项使用。
 blinker==1.9.0
 click==8.5.0
@@ -18,5 +19,6 @@ pluggy==1.6.0
 Pygments==2.21.0
 pytest==9.1.1
 pywin32==312
+segno==1.6.6
 Werkzeug==3.1.8
 xlrd==2.0.2

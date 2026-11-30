@@ -5,10 +5,10 @@ import { formatLocation } from "./freezer";
 import { canViewAllFreezer, type SessionUser } from "./auth";
 import type { MaterialQuery } from "./materials-list";
 
-// 标签打印的数据来源：部门物料、冰箱样品、固定资产、细胞冻存、自定义 CSV。
+// 标签打印的数据来源：部门物料、冰箱样品、冰箱盒子（二维码）、固定资产、细胞冻存、自定义 CSV。
 // 每个来源声明可打印字段（同时作为表格列）和取数 SQL，页面与接口都按这里生成，
 // 新增来源只需要在 SOURCES 里加一项并补 FROM / WHERE 分支。
-export type SourceKey = "materials" | "freezer" | "assets" | "cells" | "custom";
+export type SourceKey = "materials" | "freezer" | "freezer_box" | "assets" | "cells" | "custom";
 export type SourceField = { key: string; label: string };
 export type SourceItem = Record<string, string | number | boolean> & { id: number };
 
@@ -56,6 +56,20 @@ export const SOURCES: SourceDef[] = [
       { key: "sample_type", label: "样品类型" },
       { key: "location", label: "位置" },
       { key: "stored_on", label: "存入日期" },
+    ],
+  },
+  {
+    // 盒子二维码标签（docs/freezer-box-qr.md）：只用「二维码 + 盒名」模板，二维码内容为盒子页网址
+    key: "freezer_box",
+    label: "冰箱盒子",
+    fields: [
+      { key: "name", label: "盒子名" },
+      { key: "position", label: "位置" },
+    ],
+    columns: [
+      { key: "name", label: "盒子名" },
+      { key: "location", label: "位置" },
+      { key: "sample_count", label: "在库管数" },
     ],
   },
   {
@@ -120,6 +134,7 @@ export const TEMPLATES = [
   { key: "name-detail", label: "名称 + 字段", hint: "名称大字，其余字段逐行；最常用" },
   { key: "uniform", label: "等宽全字段", hint: "名称与字段同字号，信息更紧凑" },
   { key: "name-only", label: "仅名称", hint: "超大名称，适合货架、抽屉" },
+  { key: "qr-name", label: "二维码 + 盒名", hint: "左侧二维码，手机扫码打开盒子页；只用于冰箱盒子" },
 ] as const;
 export type TemplateKey = typeof TEMPLATES[number]["key"];
 export const TEMPLATE_KEYS = TEMPLATES.map((t) => t.key) as TemplateKey[];
@@ -160,6 +175,7 @@ export function parseSourceFields(source: SourceKey, value: unknown): string[] {
 const FROM: Record<SourceKey, string> = {
   materials: "material_items m",
   freezer: "freezer_samples s JOIN freezer_containers ct ON ct.id = s.container_id JOIN freezers f ON f.id = ct.freezer_id",
+  freezer_box: "freezer_containers ct JOIN freezers f ON f.id = ct.freezer_id",
   assets: "fixed_assets a",
   cells: "cell_inventory c",
   custom: "label_custom_items ci",
@@ -181,6 +197,12 @@ function listWhere(source: SourceKey, sp: URLSearchParams, user: SessionUser): {
     let where = "s.status = 'stored'";
     if (!canViewAllFreezer(user)) where += ` AND s.owner_id = ${add(user.id)}`;
     if (q) where += ` AND (s.name ILIKE ${add(like)} OR s.project_no ILIKE ${add(like)} OR s.sample_type ILIKE ${add(like)} OR s.remarks ILIKE ${add(like)} OR ct.name ILIKE ${add(like)})`;
+    return { where, params };
+  }
+  if (source === "freezer_box") {
+    // 只能给自己的盒子打二维码；公共盒由管理员打印
+    let where = user.role === "admin" ? `(ct.owner_id = ${add(user.id)} OR ct.is_shared)` : `ct.owner_id = ${add(user.id)}`;
+    if (q) where += ` AND (ct.name ILIKE ${add(like)} OR f.name ILIKE ${add(like)})`;
     return { where, params };
   }
   if (source === "cells") {
@@ -212,6 +234,10 @@ const SELECT: Record<SourceKey, string> = {
                    f.name AS freezer_name, f.temperature, ct.shelf_no, ct.rack_no, ct.slot_no, ct.tier_no, ct.depth_no,
                    ct.kind AS container_kind, ct.name AS container_name
               FROM ${FROM.freezer}`,
+  freezer_box: `SELECT ct.id, ct.name, f.name AS freezer_name, f.temperature, ct.shelf_no, ct.rack_no, ct.slot_no, ct.tier_no, ct.depth_no,
+                       ct.kind AS container_kind, ct.name AS container_name,
+                       (SELECT count(*)::int FROM freezer_samples s WHERE s.container_id = ct.id AND s.status = 'stored') AS sample_count
+                  FROM ${FROM.freezer_box}`,
   assets: `SELECT a.id, a.asset_name, COALESCE(NULLIF(a.asset_code_new, ''), NULLIF(a.asset_code, ''), '') AS asset_code,
                   a.spec_model, a.location, a.user_name, a.department
              FROM ${FROM.assets}`,
@@ -226,12 +252,13 @@ const SELECT: Record<SourceKey, string> = {
 const ORDER: Record<SourceKey, string> = {
   materials: "m.item_name ASC, m.id ASC",
   freezer: "s.name ASC, s.id ASC",
+  freezer_box: "f.name ASC, ct.shelf_no ASC, ct.rack_no ASC NULLS LAST, ct.name ASC, ct.id ASC",
   assets: "a.asset_name ASC, a.id ASC",
   cells: "c.rack_no ASC, c.layer_no ASC, c.cell_name ASC, c.id ASC",
   custom: "ci.batch_id DESC, ci.row_idx ASC, ci.id ASC",
 };
 
-const ALIAS: Record<SourceKey, string> = { materials: "m", freezer: "s", assets: "a", cells: "c", custom: "ci" };
+const ALIAS: Record<SourceKey, string> = { materials: "m", freezer: "s", freezer_box: "ct", assets: "a", cells: "c", custom: "ci" };
 
 // 冰箱样品与细胞冻存把层架信息拼成易读的「位置」。
 function withLocation(source: SourceKey, rows: SourceItem[]): SourceItem[] {
@@ -241,17 +268,27 @@ function withLocation(source: SourceKey, rows: SourceItem[]): SourceItem[] {
       location: row.rack_no && row.layer_no ? `${row.rack_no}号架 / ${row.layer_no}层` : "",
     }));
   }
-  if (source !== "freezer") return rows;
+  if (source !== "freezer" && source !== "freezer_box") return rows;
+  const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
   return rows.map((row) => ({
     ...row,
+    // 盒子标签上地方小，位置用短写：「-80 1号 · 2层 · 3架 · 3-2」
+    ...(source === "freezer_box"
+      ? {
+          position: [
+            String(row.freezer_name ?? ""), `${row.shelf_no}层`, row.rack_no ? `${row.rack_no}架` : "",
+            row.tier_no && row.depth_no ? `${row.tier_no}-${row.depth_no}` : row.slot_no ? `${row.slot_no}格` : "",
+          ].filter(Boolean).join(" · "),
+        }
+      : {}),
     location: formatLocation({
       freezer_name: String(row.freezer_name ?? ""),
       temperature: String(row.temperature ?? ""),
       shelf_no: Number(row.shelf_no ?? 0),
-      rack_no: row.rack_no === null || row.rack_no === undefined ? null : Number(row.rack_no),
-      slot_no: row.slot_no === null || row.slot_no === undefined ? null : Number(row.slot_no),
-      tier_no: row.tier_no === null || row.tier_no === undefined ? null : Number(row.tier_no),
-      depth_no: row.depth_no === null || row.depth_no === undefined ? null : Number(row.depth_no),
+      rack_no: num(row.rack_no),
+      slot_no: num(row.slot_no),
+      tier_no: num(row.tier_no),
+      depth_no: num(row.depth_no),
       kind: String(row.container_kind ?? ""),
       name: String(row.container_name ?? ""),
     }),
@@ -344,8 +381,26 @@ export function labelRows(items: SourceItem[], source: SourceKey, fields: string
     if (!values.length) throw new HttpError(400, `记录「${String(item.name ?? item.item_name ?? item.asset_name ?? item.cell_name ?? item.title ?? item.id)}」没有可打印内容`);
     const [first, ...rest] = values;
     const prefix = (v: { key: string; label: string }) => prefixes && v.key in prefixes ? prefixes[v.key] : `${v.label}：`;
+    if (source === "freezer_box") {
+      // 盒子标签只打值不加「位置：」前缀，另带二维码网址
+      return { sample: first.value, note: rest.map((v) => v.value).join("；"), qr: boxQrUrl(item.id) };
+    }
     return { sample: first.value, note: rest.map((v) => `${prefix(v)}${v.value}`).join("；") };
   });
+}
+
+// 盒子二维码内容：<LAB_PUBLIC_URL>/f/b/<盒子编号>。地址由管理员在 lab.env 配置（单位内网地址），未配置时不打印
+export function boxQrUrl(id: number): string {
+  const base = (process.env.LAB_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[^\s/]+$/.test(base)) throw new HttpError(400, "管理员尚未配置二维码地址（lab.env 中的 LAB_PUBLIC_URL），暂不能打印盒子标签");
+  return `${base}/f/b/${id}`;
+}
+
+// 二维码模板只用于冰箱盒子，冰箱盒子也只用二维码模板
+export function checkTemplateForSource(source: SourceKey, template: TemplateKey) {
+  if ((source === "freezer_box") !== (template === "qr-name")) {
+    throw new HttpError(400, source === "freezer_box" ? "冰箱盒子只能用「二维码 + 盒名」模板" : "「二维码 + 盒名」模板只用于冰箱盒子");
+  }
 }
 
 // 细胞冻存场景：若开启按管数打印，每条记录按在库管数展开多份（单条上限 50 份，<=0 或空按 1 份）
