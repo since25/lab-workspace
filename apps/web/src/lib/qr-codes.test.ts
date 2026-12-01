@@ -1,0 +1,218 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readdir, readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+
+// 统一二维码第一期（docs/lab-qr-codes.md）：在内存 Postgres 上跑全部迁移，用真实 SQL 测接口
+
+const pg = new PGlite();
+type Res = { rows: Record<string, unknown>[]; rowCount: number };
+const wrap = (x: { query: (s: string, p?: unknown[]) => Promise<{ rows: unknown[]; affectedRows?: number }> }) => ({
+  query: async (s: string, p?: unknown[]): Promise<Res> => {
+    const r = await x.query(s, p);
+    return { rows: r.rows as Record<string, unknown>[], rowCount: r.affectedRows || r.rows.length };
+  },
+});
+const mocks = vi.hoisted(() => ({ user: vi.fn(), session: vi.fn() }));
+vi.mock("./db", () => ({
+  query: async (s: string, p?: unknown[]) => (await pg.query(s, p)).rows,
+  withTransaction: (fn: (c: unknown) => Promise<unknown>) => pg.transaction((tx) => fn(wrap(tx))),
+  pool: { query: (s: string, p?: unknown[]) => wrap(pg).query(s, p) },
+}));
+vi.mock("./auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth")>()),
+  requireScanUser: mocks.user,
+  requireUser: mocks.user,
+  createSession: mocks.session,
+}));
+
+import { normalizeCode, newCode, CODE_ALPHABET } from "./qr";
+import { needPassword } from "./qr-login";
+import { describeDevice } from "./auth";
+import { boxFromText, parseCellEntry } from "./qr-targets";
+import { GET as view } from "../app/api/v1/qr/[code]/route";
+import { POST as bind } from "../app/api/v1/qr/[code]/bind/route";
+import { POST as cellSave } from "../app/api/v1/qr/[code]/cell/route";
+import { POST as take } from "../app/api/v1/qr/[code]/take/route";
+import { POST as carry } from "../app/api/v1/qr/[code]/carry/route";
+import { POST as voidCode } from "../app/api/v1/qr/[code]/void/route";
+import { POST as place } from "../app/api/v1/qr/place/route";
+import { GET as boxScan } from "../app/api/v1/freezer/containers/[id]/scan/route";
+import { POST as qrLoginCreate } from "../app/api/v1/auth/qr-login/route";
+import { GET as qrLoginInfo, POST as qrLoginAct } from "../app/api/v1/auth/qr-login/[code]/route";
+import { POST as qrLoginClaim } from "../app/api/v1/auth/qr-login/[code]/claim/route";
+
+const base = { username: "", freezer_view_all: false, label_print_enabled: true, via: "session", device_id: null, password_at: null };
+const alice = { ...base, id: 1, display_name: "成员甲", role: "member" };
+const bob = { ...base, id: 2, display_name: "成员乙", role: "member" };
+const ctx = (code: string) => ({ params: Promise.resolve({ code }) });
+const post = (body: unknown) => new Request("http://localhost/x", { method: "POST", body: JSON.stringify(body) });
+const json = async (r: Response) => ({ status: r.status, body: await r.json() });
+const as = (u: object) => mocks.user.mockResolvedValue(u);
+
+async function blank(code: string, preset = "") {
+  await pg.query("INSERT INTO qr_codes(code, status, preset_name, created_by) VALUES ($1, 'blank', $2, 1)", [code, preset]);
+}
+
+beforeAll(async () => {
+  const dir = new URL("../../../../db/migrations/", import.meta.url);
+  for (const file of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) await pg.exec(await readFile(new URL(file, dir), "utf8"));
+  await pg.exec(`
+    INSERT INTO users(id, username, display_name, password_hash, role) VALUES
+      (1, 'example-a', '成员甲', 'x', 'member'), (2, 'example-b', '成员乙', 'x', 'member');
+    INSERT INTO freezers(id, name, temperature) VALUES (1, '-80 示例', '-80');
+    INSERT INTO freezer_containers(id, owner_id, freezer_id, kind, name, shelf_no) VALUES
+      (11, 1, 1, 'box', '甲的盒子A', 1), (12, 1, 1, 'box', '甲的盒子B', 2), (13, 2, 1, 'box', '乙的盒子', 1);
+    INSERT INTO freezer_samples(id, owner_id, container_id, name) VALUES (21, 1, 11, '示例样品一');
+  `);
+}, 60000);
+afterAll(() => pg.close());
+beforeEach(() => {
+  vi.resetAllMocks();
+  as(alice);
+});
+
+describe("短码与工具函数", () => {
+  it("短码 7 位、不含易混字符；大小写都能认", () => {
+    for (let i = 0; i < 50; i++) {
+      const c = newCode();
+      expect(c).toMatch(/^[2-9A-HJKMNP-Z]{7}$/);
+      expect(normalizeCode(c.toLowerCase())).toBe(c);
+    }
+    expect(CODE_ALPHABET).not.toMatch(/[01OIL]/);
+    expect(normalizeCode("ABC")).toBeNull();
+    expect(normalizeCode("ABCDEF0")).toBeNull();
+  });
+  it("设备描述只用于辨认", () => {
+    expect(describeDevice("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) AppleWebKit Mobile MicroMessenger/8.0")).toBe("iPhone · 微信");
+    expect(describeDevice("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) AppleWebKit Version/18.0 Mobile Safari/604.1")).toBe("iPhone · Safari");
+    expect(describeDevice("Mozilla/5.0 (Windows NT 10.0) Chrome/130.0 Safari/537.36")).toBe("Windows · Chrome");
+  });
+  it("扫码登录：正常登录不用再输密码；设备凭证超过 30 天要输", () => {
+    const now = Date.parse("2026-12-01T00:00:00Z");
+    expect(needPassword({ ...alice, via: "session" } as never, now)).toBe(false);
+    expect(needPassword({ ...alice, via: "device", password_at: new Date("2026-11-20") } as never, now)).toBe(false);
+    expect(needPassword({ ...alice, via: "device", password_at: new Date("2026-10-01") } as never, now)).toBe(true);
+  });
+  it("细胞补录字段：活率 0–100、架层成对、补录时必须有位置", () => {
+    expect(parseCellEntry({ cell_name: "c", viability: "95%" }, false).viability).toBe(95);
+    expect(() => parseCellEntry({ cell_name: "c", viability: "120" }, false)).toThrow(/活率/);
+    expect(() => parseCellEntry({ cell_name: "c", rack_no: "1" }, false)).toThrow(/同时/);
+    expect(() => parseCellEntry({ cell_name: "c" }, true)).toThrow(/位置/);
+    expect(() => parseCellEntry({ cell_name: "" }, false)).toThrow(/细胞名称/);
+  });
+  it("从照片里的网址认盒子：旧码 /f/b/编号，新码 /q/短码", async () => {
+    await pg.query("INSERT INTO qr_codes(code, status, target_kind, target_id) VALUES ('BXAAAA2', 'bound', 'freezer_box', 12)");
+    expect(await boxFromText("http://10.0.0.1:3000/f/b/11")).toBe(11);
+    expect(await boxFromText("http://10.0.0.1:3000/q/bxaaaa2")).toBe(12);
+    expect(await boxFromText("http://10.0.0.1:3000/q/ZZZZZZZ")).toBeNull();
+    expect(await boxFromText("不是网址")).toBeNull();
+  });
+});
+
+describe("扫码查看与绑定", () => {
+  it("不是本系统的码：404", async () => {
+    expect((await view(new Request("http://x"), ctx("NOPE"))).status).toBe(404);
+  });
+  it("空白码 → 绑定为别人的盒子被拒，绑定为自己的盒子后扫码打开盒子页；不能重复绑定", async () => {
+    await blank("BKAAAA2", "示例预印");
+    expect((await json(await view(new Request("http://x"), ctx("bkaaaa2")))).body).toMatchObject({ status: "blank", preset_name: "示例预印" });
+    expect((await bind(post({ kind: "freezer_box", target_id: 13 }), ctx("BKAAAA2"))).status).toBe(404);
+    expect((await bind(post({ kind: "freezer_box", target_id: 11 }), ctx("BKAAAA2"))).status).toBe(200);
+    expect((await json(await view(new Request("http://x"), ctx("BKAAAA2")))).body).toMatchObject({ status: "bound", kind: "freezer_box", box_id: 11, can_void: true });
+    expect((await bind(post({ kind: "freezer_box", target_id: 12 }), ctx("BKAAAA2"))).status).toBe(409);
+  });
+  it("样品码：主人看全部；别人只看到主人姓名", async () => {
+    await blank("SMPAA22");
+    await bind(post({ kind: "freezer_sample", target_id: 21 }), ctx("SMPAA22"));
+    const mine = (await json(await view(new Request("http://x"), ctx("SMPAA22")))).body;
+    expect(mine).toMatchObject({ mine: true, sample: { name: "示例样品一", box_name: "甲的盒子A", status: "stored" } });
+    as(bob);
+    const other = (await json(await view(new Request("http://x"), ctx("SMPAA22")))).body;
+    expect(other).toMatchObject({ limited: true, sample: { owner_name: "成员甲" }, can_print: false, can_void: false });
+    expect(other.sample).not.toHaveProperty("name");
+  });
+  it("作废：只有绑定人或管理员；作废后扫码显示已作废", async () => {
+    await blank("VDAAAAA");
+    await bind(post({ kind: "freezer_box", target_id: 12 }), ctx("VDAAAAA"));
+    as(bob);
+    expect((await voidCode(post({}), ctx("VDAAAAA"))).status).toBe(403);
+    as(alice);
+    expect((await voidCode(post({}), ctx("VDAAAAA"))).status).toBe(200);
+    expect((await json(await view(new Request("http://x"), ctx("VDAAAAA")))).body).toMatchObject({ status: "void" });
+  });
+});
+
+describe("细胞：占位 → 补录 → 取用", () => {
+  it("扫空白码新建细胞（不填位置）为待补录，冻存人默认本人；补录后在库；换人取出记取用人", async () => {
+    await blank("CEAAAAA");
+    const r = await json(await bind(post({ kind: "cell_batch", cell: { cell_name: "示例细胞", passage: "5", tube_count: "3" } }), ctx("CEAAAAA")));
+    expect(r.status).toBe(200);
+    let v = (await json(await view(new Request("http://x"), ctx("CEAAAAA")))).body;
+    expect(v.cell).toMatchObject({ cell_name: "示例细胞", entry_status: "pending", depositor: "成员甲", rack_no: null });
+    expect((await take(post({ count: 1 }), ctx("CEAAAAA"))).status).toBe(409);
+
+    expect((await cellSave(post({ cell_name: "示例细胞", passage: "5", tube_count: "3" }), ctx("CEAAAAA"))).status).toBe(400);
+    const saved = await cellSave(post({ cell_name: "示例细胞", passage: "5", tube_count: "3", density: "2e6", viability: "95", rack_no: "2", layer_no: "3" }), ctx("CEAAAAA"));
+    expect(saved.status).toBe(200);
+    v = (await json(await view(new Request("http://x"), ctx("CEAAAAA")))).body;
+    expect(v.cell).toMatchObject({ entry_status: "complete", rack_no: 2, layer_no: 3, tube_count: 3 });
+    expect(Number(v.cell.viability)).toBe(95);
+
+    as(bob);
+    expect((await take(post({ count: 5 }), ctx("CEAAAAA"))).status).toBe(409);
+    expect((await json(await take(post({ count: 2 }), ctx("CEAAAAA")))).body).toEqual({ tube_count: 1 });
+    v = (await json(await view(new Request("http://x"), ctx("CEAAAAA")))).body;
+    expect(v.takes).toEqual([expect.objectContaining({ actor: "成员乙", count: 2 })]);
+  });
+  it("数据库约束：在库批次必须有位置", async () => {
+    await expect(pg.query("INSERT INTO cell_inventory(cell_name, entry_status) VALUES ('x', 'complete')")).rejects.toThrow();
+  });
+});
+
+describe("扫盒子码一键放入", () => {
+  it("激活自己的样品后扫别的盒子：提示放入；放入后样品转移、提示消失；别人的样品不能激活", async () => {
+    await pg.query("INSERT INTO freezer_samples(id, owner_id, container_id, name) VALUES (22, 1, 11, '示例样品二'), (23, 2, 13, '乙的样品')");
+    await blank("PCAAAAA");
+    await bind(post({ kind: "freezer_sample", target_id: 22 }), ctx("PCAAAAA"));
+    // 原来的盒子里不提示，换一个盒子才提示
+    const same = (await json(await boxScan(new Request("http://x"), { params: Promise.resolve({ id: "11" }) }))).body;
+    expect(same.pending_place).toBeNull();
+    const other = (await json(await boxScan(new Request("http://x"), { params: Promise.resolve({ id: "12" }) }))).body;
+    expect(other.pending_place).toEqual({ name: "示例样品二" });
+
+    const r = await json(await place(post({ container_id: 12 })));
+    expect(r).toMatchObject({ status: 200, body: { name: "示例样品二", container_name: "甲的盒子B" } });
+    expect((await pg.query("SELECT container_id FROM freezer_samples WHERE id = 22")).rows[0]).toEqual({ container_id: 12 });
+    expect((await place(post({ container_id: 11 }))).status).toBe(409);
+
+    await blank("PCBBBBB");
+    as(bob);
+    await bind(post({ kind: "freezer_sample", target_id: 23 }), ctx("PCBBBBB"));
+    as(alice);
+    expect((await carry(post({}), ctx("PCBBBBB"))).status).toBe(403);
+  });
+});
+
+describe("电脑扫码登录", () => {
+  it("手机确认后电脑凭 secret 领取一次会话；secret 不对被拒；手机拿不到会话", async () => {
+    const created = (await json(await qrLoginCreate(new Request("http://localhost/api", { method: "POST", headers: { "user-agent": "Windows Chrome/130" } })))).body;
+    expect(created.url).toMatch(new RegExp(`/l/${created.code}$`));
+    expect((await json(await qrLoginClaim(post({ secret: created.secret }), ctx(created.code)))).body).toEqual({ status: "waiting" });
+    expect((await qrLoginClaim(post({ secret: "wrong" }), ctx(created.code))).status).toBe(403);
+
+    expect((await json(await qrLoginInfo(new Request("http://x"), ctx(created.code)))).body).toMatchObject({ status: "waiting", need_password: false });
+    expect((await qrLoginAct(post({ action: "approve" }), ctx(created.code))).status).toBe(200);
+    expect((await json(await qrLoginClaim(post({ secret: created.secret }), ctx(created.code)))).body).toEqual({ status: "ok" });
+    expect(mocks.session).toHaveBeenCalledTimes(1);
+    expect(mocks.session).toHaveBeenCalledWith(1);
+    expect((await json(await qrLoginClaim(post({ secret: created.secret }), ctx(created.code)))).body).toEqual({ status: "used" });
+    expect((await qrLoginAct(post({ action: "approve" }), ctx(created.code))).status).toBe(409);
+  });
+  it("设备凭证太久没输密码：确认前要密码", async () => {
+    const created = (await json(await qrLoginCreate(new Request("http://localhost/api", { method: "POST" })))).body;
+    as({ ...alice, via: "device", device_id: 1, password_at: new Date("2020-01-01") });
+    expect((await qrLoginAct(post({ action: "approve" }), ctx(created.code))).status).toBe(428);
+    expect((await qrLoginAct(post({ action: "reject" }), ctx(created.code))).status).toBe(200);
+    expect((await json(await qrLoginClaim(post({ secret: created.secret }), ctx(created.code)))).body).toEqual({ status: "rejected" });
+  });
+});

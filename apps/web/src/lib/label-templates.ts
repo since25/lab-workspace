@@ -79,7 +79,7 @@ export function parseTemplateDraft(body: Record<string, unknown>): TemplateDraft
 
 function parseBaseTemplate(value: unknown): TemplateKey {
   const t = parseTemplate(value);
-  if (t === "qr-name") throw new HttpError(400, "「二维码 + 盒名」模板不支持自定义");
+  if (t === "qr-name") throw new HttpError(400, "「二维码 + 文字」模板不支持自定义");
   return t;
 }
 

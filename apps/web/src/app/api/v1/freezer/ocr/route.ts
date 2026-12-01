@@ -1,4 +1,4 @@
-import { requireUser } from "@/lib/auth";
+import { requireScanUser } from "@/lib/auth";
 import { HttpError, handle, ok } from "@/lib/http";
 import { blocksToLines, type OcrBlock } from "@/lib/ocr-lines";
 
@@ -13,7 +13,7 @@ const isImage = (b: Uint8Array) =>
 // 拍照识别：照片转给本机识别服务（127.0.0.1:8002），整理成快速录入文本行返回。
 // 照片只在内存中转发，不落盘、不入库；识别结果只回到页面文本框，由人核对后才存入。
 export const POST = handle(async (req: Request) => {
-  await requireUser();
+  await requireScanUser();
   if (process.env.OCR_ENABLED !== "true") throw new HttpError(503, "拍照识别未启用");
   let file: FormDataEntryValue | null;
   try {

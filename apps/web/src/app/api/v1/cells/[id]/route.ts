@@ -20,7 +20,9 @@ export const PATCH = handle(async (req: Request, ctx: RouteContext<"/api/v1/cell
       if (!(k in input)) continue;
       const before = old[k] ?? null;
       const after = input[k] ?? null;
-      if (String(before ?? "") !== String(after ?? "")) changes[k] = [before, after];
+      // 活率库里是 95.00，表单是 95：按数值比较
+      const same = k === "viability" && before !== null && after !== null ? Number(before) === Number(after) : String(before ?? "") === String(after ?? "");
+      if (!same) changes[k] = [before, after];
     }
     if (!Object.keys(changes).length) return { changed: false };
     const sets: string[] = [];
@@ -40,6 +42,11 @@ export const PATCH = handle(async (req: Request, ctx: RouteContext<"/api/v1/cell
     }
     if ("needs_review" in changes && !input.needs_review) sets.push("review_reason = ''");
     await c.query(`UPDATE cell_inventory SET ${sets.join(", ")}, updated_at = now() WHERE id = $1`, vals);
+    // 待补录的批次在网页上填了位置，即视为补录完成（docs/lab-qr-codes.md 4.2）
+    await c.query(
+      "UPDATE cell_inventory SET entry_status = 'complete' WHERE id = $1 AND entry_status = 'pending' AND rack_no IS NOT NULL AND layer_no IS NOT NULL",
+      [id]
+    );
     await audit(user.id, "cell.update", "cell", id, { changes }, req, c);
     return { changed: true };
   });

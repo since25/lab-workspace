@@ -22,9 +22,10 @@
 
 字段按现有《细胞冻存登记表》（每个架子一个工作表，列为：层数、细胞名称、来源、代次、细胞密度、冻存液、管数、存放人、放入时间）设计：
 
-`id`, `rack_no`（架号，1 起）, `layer_no`（层号 1–10）, `cell_name`, `source`, `passage`, `density`, `freezing_medium`, `tube_count`（整数，可空）, `tube_count_raw`, `depositor`（存放人，文字）, `frozen_on`（日期，可空）, `frozen_on_raw`, `needs_review`, `review_reason`, `remarks`, `import_batch_id`, `created_by`, `created_at`, `updated_at`
+`id`, `rack_no`（架号，1 起）, `layer_no`（层号 1–10）, `cell_name`, `source`, `passage`, `density`, `viability`（活率 %，0–100，可空，迁移 021）, `entry_status`（`pending` 待补录 / `complete`，迁移 021）, `freezing_medium`, `tube_count`（整数，可空）, `tube_count_raw`, `depositor`（存放人，文字）, `frozen_on`（日期，可空）, `frozen_on_raw`, `needs_review`, `review_reason`, `remarks`, `import_batch_id`, `created_by`, `created_at`, `updated_at`
 
 - 位置只记到架号 + 层号，不记孔位；按单个液氮罐设计。
+- 先打印冻存标签占位时为 `pending`，架号与层可空；`complete` 时必须有架号与层（检查约束）。扫码或网页补上位置后变为 `complete`（`lab-qr-codes.md` 4.2）。
 - `*_raw` 保存导入时的原文。管数如「4/2/4管」、日期如 `20250307`、`202411` 等无法可靠转换的值保留原文、结构化字段置空，并置 `needs_review = true`；在系统内修正后清除标记。
 - xlsx 导入按工作表名（如「1号架」）取架号；csv 导入需额外提供「架号」列，见 `examples/cell_inventory.example.csv`。
 - 原表「层数」只写在每层第一行，导入时向下填充；整行为空或名称为空且其他列有内容的行进入错误/待核对列表。
@@ -120,6 +121,15 @@
 - `feedback_reads`：`(user_id, thread_id)` 主键，`read_at`：最后一次打开的时间。
 
 规则：成员只能看到、回复自己发起的留言；管理员看全部、可回复、可标记已解决/重新打开。未读 = 有别人发的、晚于自己 `read_at` 的帖子，导航栏「留言板」显示未读条数；打开即已读。不推送、不通知。审计日志只记标题和状态变化，不记正文。
+
+### qr_codes / device_tokens / login_qr_requests / qr_pending_place（统一二维码，迁移 021）
+
+见 `lab-qr-codes.md`。
+
+- `qr_codes`：`code`（主键，7 位，不含 0 O 1 I L）, `status`（`blank` / `bound` / `void`）, `target_kind`（`freezer_box` / `freezer_sample` / `cell_batch`）, `target_id`, `preset_name`（空白码预印名称）, `created_by/at`, `bound_by/at`, `voided_by/at`。空白码没有绑定对象；一个对象可有多张码，打印时取最早那张，重打用同一张。不加外键：对象删除后扫码提示「已不在系统里」。
+- `device_tokens`：手机设备凭证，`token_hash`（只存摘要）, `user_id`, `device_desc`（如「iPhone · 微信」）, `password_at`（上次输密码时间，扫码登录电脑超过 30 天需重输）, `created_at`, `last_used_at`, `expires_at`（每次使用顺延 180 天）, `revoked_at`。一个用户可有多条。
+- `login_qr_requests`：电脑扫码登录，`code`（印在二维码里）, `secret_hash`（只有电脑知道原文，凭它领取会话）, `pc_desc`, `status`（`waiting` / `approved` / `rejected` / `used`）, `user_id`, `expires_at`（2 分钟）。
+- `qr_pending_place`：每人一条「刚激活的物品」，10 分钟内扫盒子码可一键放入。
 
 ### import_batches
 

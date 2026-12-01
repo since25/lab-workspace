@@ -3,7 +3,7 @@ import { audit } from "@/lib/audit";
 import { query } from "@/lib/db";
 import { handle, HttpError, ok, readJson, str } from "@/lib/http";
 import { callLabelPrint, listPrinters, requireLabelPrinting } from "@/lib/label-print";
-import { expandByTubeCount, getSourceItems, labelRows, parseCopies, parseItemIds, parseSource, parseSourceFields } from "@/lib/label-sources";
+import { expandByTubeCount, getSourceItems, labelRows, parseCopies, parseItemIds, parseSource, parseSourceFields, qrCodesFor } from "@/lib/label-sources";
 import { resolveTemplate } from "@/lib/label-templates";
 
 export const POST = handle(async (req: Request) => {
@@ -25,7 +25,7 @@ export const POST = handle(async (req: Request) => {
   if (source === "cells" && body.by_tube_count === true) {
     items = expandByTubeCount(items);
   }
-  const rows = labelRows(items, source, fields, resolved.prefixes);
+  const rows = labelRows(items, source, fields, resolved.prefixes, await qrCodesFor(source, template, items, user.id));
   try {
     await query(
       `INSERT INTO label_print_jobs(request_id, user_id, printer_key, template, template_id, fields, row_count, status)

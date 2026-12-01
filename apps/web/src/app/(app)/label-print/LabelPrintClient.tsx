@@ -33,10 +33,12 @@ const TEMPLATES: { key: string; label: string; hint: string }[] = [
   { key: "name-detail", label: "名称 + 字段", hint: "名称大字，其余逐行" },
   { key: "uniform", label: "等宽全字段", hint: "字号一致，更紧凑" },
   { key: "name-only", label: "仅名称", hint: "超大名称，货架/抽屉" },
-  { key: "qr-name", label: "二维码 + 盒名", hint: "手机扫码打开盒子页" },
+  { key: "qr-name", label: "二维码 + 文字", hint: "手机扫码查看与登记" },
 ];
-// 二维码模板只用于冰箱盒子，冰箱盒子只用二维码模板
-const templatesFor = (source: SourceKey) => TEMPLATES.filter((t) => (t.key === "qr-name") === (source === "freezer_box"));
+// 冰箱盒子只用二维码模板；冰箱样品、细胞冻存可选二维码模板；其余来源不能用（docs/lab-qr-codes.md 6）
+const QR_SOURCES: SourceKey[] = ["freezer_box", "freezer", "cells"];
+const templatesFor = (source: SourceKey) =>
+  source === "freezer_box" ? TEMPLATES.filter((t) => t.key === "qr-name") : TEMPLATES.filter((t) => t.key !== "qr-name" || QR_SOURCES.includes(source));
 const defaultTemplate = (source: SourceKey) => (source === "freezer_box" ? "qr-name" : "name-detail");
 
 const DEFAULT_FIELDS: Record<SourceKey, string[]> = {
@@ -63,6 +65,7 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
   const [q, setQ] = useState("");
   const [printers, setPrinters] = useState<Printer[]>([]);
   const [printerId, setPrinterId] = useState("");
+  const [blankOpen, setBlankOpen] = useState(false);
   // 内置模板用 key；自定义模板用 "custom:<id>"，字段与顺序由模板决定
   const [template, setTemplate] = useState("name-detail");
   const [customs, setCustoms] = useState<CustomTemplate[]>([]);
@@ -440,8 +443,13 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <>
-      <h1>标签打印</h1>
+      <div className="toolbar">
+        <h1 style={{ margin: 0 }}>标签打印</h1>
+        <span className="spacer" />
+        <button onClick={() => setBlankOpen(true)} disabled={!printers.length}>印空白码</button>
+      </div>
       <p className="muted">选择来源与记录，挑模板和字段，预览后提交到本机标签服务。浏览器不直接访问打印服务端口。</p>
+      {blankOpen && <BlankCodes printers={printers} printerId={printerId} onClose={() => setBlankOpen(false)} />}
 
       <section className="panel">
         <div className="toolbar">
@@ -773,7 +781,7 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
               </button>)}
             </div>)}
             <button onClick={() => setTuning(null)} disabled={!styleChanged || busy === "print" || busy === "save"}>恢复默认</button>
-            {isAdmin && source !== "freezer_box" && <button onClick={() => void saveTemplate()} disabled={busy !== "" || !previewReady}>存为新模板</button>}
+            {isAdmin && template !== "qr-name" && <button onClick={() => void saveTemplate()} disabled={busy !== "" || !previewReady}>存为新模板</button>}
           </div>
           {!previewReady && <p className="muted" role="status">微调尚未完成预览，请等待更新；若更新失败，可点击「预览」重试。</p>}
           <h2>预览</h2>
@@ -797,5 +805,54 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
         </section>
       )}
     </>
+  );
+}
+
+// 印空白码（docs/lab-qr-codes.md 3.3）：一次生成 N 张不同的码，贴上后手机扫码绑定
+function BlankCodes({ printers, printerId, onClose }: { printers: Printer[]; printerId: string; onClose: () => void }) {
+  const [count, setCount] = useState("10");
+  const [preset, setPreset] = useState("");
+  const [printer, setPrinter] = useState(printerId);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [error, setError] = useState("");
+  async function submit() {
+    setBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      const r = await api<{ count: number }>("/api/v1/qr/blank", {
+        method: "POST",
+        body: JSON.stringify({ count: Number(count), preset_name: preset, printer_id: Number(printer) }),
+      });
+      setMsg(`已发送 ${r.count} 张`);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="dialog-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="dialog">
+        <h2 style={{ marginTop: 0 }}>印空白码</h2>
+        <div className="form-grid">
+          <label className="field">张数<input type="number" min={1} max={100} value={count} onChange={(e) => setCount(e.target.value)} /></label>
+          <label className="field">预印名称<input value={preset} maxLength={40} placeholder="可空，如 PBS" onChange={(e) => setPreset(e.target.value)} /></label>
+          <label className="field wide">
+            打印机
+            <select value={printer} onChange={(e) => setPrinter(e.target.value)}>
+              {printers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+        </div>
+        {error && <div className="error">{error}</div>}
+        {msg && <p className="notice">{msg}</p>}
+        <div className="dialog-actions">
+          <button onClick={onClose}>关闭</button>
+          <button className="primary" disabled={busy || !printer || !(Number(count) >= 1)} onClick={submit}>{busy ? "打印中…" : `打印 ${count || 0} 张`}</button>
+        </div>
+      </div>
+    </div>
   );
 }

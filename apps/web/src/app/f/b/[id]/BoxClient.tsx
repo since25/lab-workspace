@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errText } from "@/lib/client";
 import { expandQuickRows, parseQuickLines, quickSummary } from "@/lib/freezer-quick";
+import { PlaceBanner, Reprint } from "@/app/q/shared";
+import { shrinkImage } from "@/lib/shrink-image";
 
 interface BoxSample {
   id: number;
@@ -21,6 +23,7 @@ interface BoxData {
   can_print: boolean;
   ocr: boolean;
   samples: BoxSample[] | null;
+  pending_place: { name: string } | null;
 }
 interface Target {
   id: number;
@@ -31,23 +34,9 @@ interface Target {
 }
 
 const SEARCH_FROM = 15; // 样品多于这个数时显示搜索框
-const OCR_MAX_EDGE = 1600;
 
-// 手机上先把照片缩小再上传：省流量、加快识别
-async function shrinkImage(file: File): Promise<Blob> {
-  const bmp = await createImageBitmap(file);
-  const scale = Math.min(1, OCR_MAX_EDGE / Math.max(bmp.width, bmp.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bmp.width * scale);
-  canvas.height = Math.round(bmp.height * scale);
-  canvas.getContext("2d")!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  bmp.close();
-  return new Promise((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("照片处理失败"))), "image/jpeg", 0.85)
-  );
-}
-
-export default function BoxClient({ id }: { id: string }) {
+// code：从统一二维码 /q/<短码> 打开时传入，用于手机重打本码标签
+export default function BoxClient({ id, code }: { id: string; code?: string }) {
   const [data, setData] = useState<BoxData | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -56,6 +45,7 @@ export default function BoxClient({ id }: { id: string }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [mode, setMode] = useState<"list" | "store" | "move">("list");
   const [busy, setBusy] = useState(false);
+  const [reprint, setReprint] = useState(false);
 
   const load = useCallback(
     () =>
@@ -131,6 +121,10 @@ export default function BoxClient({ id }: { id: string }) {
       </header>
       {error && <p className="error">{error}</p>}
       {message && <p className="notice">{message}</p>}
+      {data.pending_place && mode === "list" && (
+        <PlaceBanner name={data.pending_place.name} containerId={ct.id} onDone={(text) => done(text)} onSkip={load} />
+      )}
+      {reprint && code && <Reprint code={code} onClose={() => setReprint(false)} />}
 
       {mode === "store" && (
         <QuickEntry boxId={ct.id} ocr={data.ocr} onCancel={() => setMode("list")} onDone={(n) => done(`已存入 ${n} 管`)} />
@@ -197,11 +191,14 @@ export default function BoxClient({ id }: { id: string }) {
                       存入到这个盒子
                     </button>
                   )}
-                  {data.can_print && (
-                    <a className="button" href={`/label-print?source=freezer_box&id=${ct.id}`}>
-                      打印标签
-                    </a>
-                  )}
+                  {data.can_print &&
+                    (code ? (
+                      <button onClick={() => setReprint(true)}>重打标签</button>
+                    ) : (
+                      <a className="button" href={`/label-print?source=freezer_box&id=${ct.id}`}>
+                        打印标签
+                      </a>
+                    ))}
                 </>
               )}
             </div>

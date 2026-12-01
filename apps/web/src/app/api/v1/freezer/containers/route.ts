@@ -1,12 +1,12 @@
 import { audit } from "@/lib/audit";
-import { requireUser } from "@/lib/auth";
+import { requireScanUser, requireUser } from "@/lib/auth";
 import { query, withTransaction } from "@/lib/db";
 import { CONTAINER_SQL, checkContainerPlace, insertContainer, ownerFilter, parseContainerInput } from "@/lib/freezer-server";
 import { handle, ok, readJson, str } from "@/lib/http";
 
 // 容器列表（含在库样品数）；普通用户看自己的和公共的，管理员 scope=all 只读查看全部
 export const GET = handle(async (req: Request) => {
-  const user = await requireUser();
+  const user = await requireScanUser();
   const sp = new URL(req.url).searchParams;
   const owner = ownerFilter(user, sp);
   const where: string[] = [];

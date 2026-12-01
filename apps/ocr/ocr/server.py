@@ -3,6 +3,7 @@
 
 - GET  /health：{"status": "ok", "version": 提交号, "engine": 识别库能否导入}
 - POST /ocr：请求体为图片原始字节（jpeg/png），返回 {"blocks": [...]}（见 ocr.worker）
+- POST /qr：请求体同上，返回 {"texts": [二维码内容, ...]}
 同一时间只识别一张，其余请求排队等待；照片只在内存和子进程标准输入里流转，不落盘。
 """
 import json
@@ -34,11 +35,12 @@ class OcrError(Exception):
         self.status = status
 
 
-def run_worker(data: bytes) -> list:
+def run_worker(data: bytes, mode: str = "ocr"):
     if not _lock.acquire(timeout=config.QUEUE_WAIT):
         raise OcrError(503, "识别排队超时，请稍后再试")
+    cmd = config.WORKER_CMD + (["--qr"] if mode == "qr" else [])
     try:
-        r = subprocess.run(config.WORKER_CMD, input=data, capture_output=True, timeout=config.WORKER_TIMEOUT)
+        r = subprocess.run(cmd, input=data, capture_output=True, timeout=config.WORKER_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise OcrError(504, "识别超时，请换一张更清晰的照片")
     finally:
@@ -50,7 +52,7 @@ def run_worker(data: bytes) -> list:
         raise OcrError(500, "识别进程没有返回结果")
     if "error" in out:
         raise OcrError(422, out["error"])
-    return out.get("blocks", [])
+    return out.get("texts", []) if mode == "qr" else out.get("blocks", [])
 
 
 def is_image(data: bytes) -> bool:
@@ -72,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"status": "ok", "version": config.VERSION, "engine": engine_ok()})
 
     def do_POST(self):
-        if self.path != "/ocr":
+        if self.path not in ("/ocr", "/qr"):
             return self._send(404, {"error": "not found"})
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -86,7 +88,10 @@ class Handler(BaseHTTPRequestHandler):
         if not is_image(data):
             return self._send(415, {"error": "只支持 jpg 或 png 照片"})
         try:
-            self._send(200, {"blocks": run_worker(data)})
+            if self.path == "/qr":
+                self._send(200, {"texts": run_worker(data, "qr")})
+            else:
+                self._send(200, {"blocks": run_worker(data)})
         except OcrError as exc:
             self._send(exc.status, {"error": str(exc)})
 

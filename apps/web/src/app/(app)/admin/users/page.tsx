@@ -111,6 +111,9 @@ export default function UsersPage() {
                   <button className="link" onClick={() => patch(u, { label_print_enabled: !u.label_print_enabled })}>
                     {u.label_print_enabled ? "关闭标签打印" : "开通标签打印"}
                   </button>
+                  <button className="link" onClick={() => window.confirm(`注销「${u.display_name}」记住的全部手机？`) && patch(u, { revoke_devices: true })}>
+                    注销手机
+                  </button>
                   <button className="link" onClick={() => patch(u, { is_active: !u.is_active })}>{u.is_active ? "停用" : "启用"}</button>
                 </td>
               </tr>

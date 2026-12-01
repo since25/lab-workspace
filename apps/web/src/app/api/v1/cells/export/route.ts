@@ -7,7 +7,7 @@ import { handle } from "@/lib/http";
 
 const COLUMNS: [string, string, number][] = [
   ["rack_no", "架号", 8], ["layer_no", "层", 6], ["cell_name", "细胞名称", 24], ["source", "来源", 16], ["passage", "代次", 8],
-  ["density", "细胞密度", 12], ["freezing_medium", "冻存液", 14], ["tube_count", "管数", 8], ["depositor", "存放人", 10],
+  ["density", "细胞密度", 12], ["viability", "活率(%)", 8], ["freezing_medium", "冻存液", 14], ["tube_count", "管数", 8], ["depositor", "存放人", 10],
   ["frozen_on", "放入时间", 12], ["remarks", "备注", 24], ["needs_review", "待核对", 8],
 ];
 

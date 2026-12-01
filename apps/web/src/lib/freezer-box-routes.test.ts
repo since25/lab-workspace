@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "./http";
 
 const mocks = vi.hoisted(() => ({ user: vi.fn(), query: vi.fn(), transaction: vi.fn() }));
-vi.mock("./auth", async (importOriginal) => ({ ...(await importOriginal<typeof import("./auth")>()), requireUser: mocks.user }));
+vi.mock("./auth", async (importOriginal) => ({ ...(await importOriginal<typeof import("./auth")>()), requireUser: mocks.user, requireScanUser: mocks.user }));
 vi.mock("./db", () => ({ query: mocks.query, withTransaction: mocks.transaction, pool: { query: mocks.query } }));
 import { GET as scan } from "../app/api/v1/freezer/containers/[id]/scan/route";
 import { POST as batch } from "../app/api/v1/freezer/samples/batch/route";
-import { boxQrUrl, checkTemplateForSource, labelRows } from "./label-sources";
+import { checkTemplateForSource, labelRows } from "./label-sources";
+import { qrUrl } from "./qr";
 import { resolveTemplate, parseTemplateDraft } from "./label-templates";
 import { loginPath, safeNext } from "./next-path";
 
@@ -25,6 +26,8 @@ const get = (id = "9") => scan(new Request(`http://localhost/api/v1/freezer/cont
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.user.mockResolvedValue(member);
+  // 其余查询（如「待放入」）默认查不到
+  mocks.query.mockResolvedValue([]);
 });
 
 describe("盒子扫码接口：按第 4 节权限返回", () => {
@@ -86,24 +89,30 @@ describe("操作记录带来源标记", () => {
 
 describe("盒子二维码标签", () => {
   afterEach(() => vi.unstubAllEnvs());
-  it("二维码网址来自 LAB_PUBLIC_URL，未配置或格式不对时拒绝打印", () => {
+  it("二维码网址来自 LAB_PUBLIC_URL，统一为 /q/<短码>；未配置或格式不对时拒绝打印", () => {
     vi.stubEnv("LAB_PUBLIC_URL", "http://10.0.0.1:3000/");
-    expect(boxQrUrl(9)).toBe("http://10.0.0.1:3000/f/b/9");
+    expect(qrUrl("ABCDEFG")).toBe("http://10.0.0.1:3000/q/ABCDEFG");
     vi.stubEnv("LAB_PUBLIC_URL", "");
-    expect(() => boxQrUrl(9)).toThrow(/LAB_PUBLIC_URL/);
+    expect(() => qrUrl("ABCDEFG")).toThrow(/LAB_PUBLIC_URL/);
     vi.stubEnv("LAB_PUBLIC_URL", "10.0.0.1:3000");
-    expect(() => boxQrUrl(9)).toThrow(/LAB_PUBLIC_URL/);
+    expect(() => qrUrl("ABCDEFG")).toThrow(/LAB_PUBLIC_URL/);
   });
-  it("盒子标签行：名称大字、位置只打值、带二维码", () => {
+  it("二维码标签行：名称大字、其余只打值、带该记录的码；没有码的记录照旧加前缀", () => {
     vi.stubEnv("LAB_PUBLIC_URL", "http://10.0.0.1:3000");
-    expect(labelRows([{ id: 9, name: "示例盒", position: "-80 1号 · 2层 · 3架" }], "freezer_box", ["name", "position"])).toEqual([
-      { sample: "示例盒", note: "-80 1号 · 2层 · 3架", qr: "http://10.0.0.1:3000/f/b/9" },
+    const codes = new Map([[9, "ABCDEFG"]]);
+    expect(labelRows([{ id: 9, name: "示例盒", position: "-80 1号 · 2层 · 3架" }], "freezer_box", ["name", "position"], undefined, codes)).toEqual([
+      { sample: "示例盒", note: "-80 1号 · 2层 · 3架", qr: "http://10.0.0.1:3000/q/ABCDEFG" },
+    ]);
+    expect(labelRows([{ id: 3, cell_name: "示例细胞", passage: "5" }], "cells", ["cell_name", "passage"])).toEqual([
+      { sample: "示例细胞", note: "代次：5" },
     ]);
   });
-  it("二维码模板与冰箱盒子互相绑定；盒子不开放自定义模板", async () => {
+  it("冰箱盒子只用二维码模板；二维码模板只用于盒子、样品、细胞；不开放自定义模板", async () => {
     expect(() => checkTemplateForSource("freezer_box", "qr-name")).not.toThrow();
     expect(() => checkTemplateForSource("freezer_box", "name-detail")).toThrow();
-    expect(() => checkTemplateForSource("freezer", "qr-name")).toThrow();
+    expect(() => checkTemplateForSource("freezer", "qr-name")).not.toThrow();
+    expect(() => checkTemplateForSource("cells", "qr-name")).not.toThrow();
+    expect(() => checkTemplateForSource("assets", "qr-name")).toThrow();
     expect((await resolveTemplate(mocks.query, "freezer_box", {})).template).toBe("qr-name");
     await expect(resolveTemplate(mocks.query, "materials", { template: "qr-name" })).rejects.toThrow();
     expect(() => parseTemplateDraft({ source: "freezer_box", name: "x", fields: [{ key: "name" }] })).toThrow(/不支持自定义/);

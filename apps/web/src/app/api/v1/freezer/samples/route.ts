@@ -1,5 +1,5 @@
 import { audit } from "@/lib/audit";
-import { requireUser } from "@/lib/auth";
+import { requireScanUser, requireUser } from "@/lib/auth";
 import { query, withTransaction } from "@/lib/db";
 import { formatLocation, type ContainerPos } from "@/lib/freezer";
 import { ownerFilter, parseSampleInput, resolveTargetContainer, viaMeta } from "@/lib/freezer-server";
@@ -70,7 +70,7 @@ export const GET = handle(async (req: Request) => {
 // 批量存入：{container_id | new_container, stored_on?, samples:[{name, project_no, sample_type, remarks}]}
 // 全部存到同一个容器（自己的或公共的）；new_container 时在同一事务里先建容器
 export const POST = handle(async (req: Request) => {
-  const user = await requireUser();
+  const user = await requireScanUser();
   const body = await readJson(req);
   const list = Array.isArray(body.samples) ? (body.samples as Record<string, unknown>[]) : [];
   if (!list.length) throw new HttpError(400, "没有要存入的样品");

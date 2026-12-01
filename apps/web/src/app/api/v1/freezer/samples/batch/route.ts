@@ -1,5 +1,5 @@
 import { audit } from "@/lib/audit";
-import { requireUser } from "@/lib/auth";
+import { requireScanUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { formatLocation, type ContainerPos } from "@/lib/freezer";
 import { CONTAINER_SQL, resolveTargetContainer, viaMeta } from "@/lib/freezer-server";
@@ -12,7 +12,7 @@ const MAX_BATCH = 500;
 // - move：转移到已有容器，或在同一事务里新建容器后转移；已取出的样品转入容器即视为放回
 // 每管样品各写一条审计日志，记录原位置、新位置和用途说明
 export const POST = handle(async (req: Request) => {
-  const user = await requireUser();
+  const user = await requireScanUser();
   const body = await readJson(req);
   const ids = [...new Set((Array.isArray(body.ids) ? body.ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
   if (!ids.length) throw new HttpError(400, "请先勾选样品");

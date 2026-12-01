@@ -8,12 +8,13 @@ import SuggestInput from "../SuggestInput";
 
 interface Cell {
   id: number;
-  rack_no: number;
-  layer_no: number;
+  rack_no: number | null;
+  layer_no: number | null;
   cell_name: string;
   source: string;
   passage: string;
   density: string;
+  viability: string | null;
   freezing_medium: string;
   tube_count: number | null;
   tube_count_raw: string;
@@ -23,22 +24,23 @@ interface Cell {
   needs_review: boolean;
   review_reason: string;
   remarks: string;
+  entry_status: "pending" | "complete";
 }
 interface HistoryItem {
   id: number;
   action: string;
   actor: string | null;
   created_at: string;
-  metadata_json: { changes?: Record<string, [unknown, unknown]>; snapshot?: unknown };
+  metadata_json: { changes?: Record<string, [unknown, unknown]>; snapshot?: unknown; count?: number };
 }
 
 const LABELS: Record<string, string> = {
-  rack_no: "架号", layer_no: "层", cell_name: "细胞名称", source: "来源", passage: "代次", density: "细胞密度",
+  rack_no: "架号", layer_no: "层", cell_name: "细胞名称", source: "来源", passage: "代次", density: "细胞密度", viability: "活率(%)",
   freezing_medium: "冻存液", tube_count: "管数", depositor: "存放人", frozen_on: "放入时间", remarks: "备注", needs_review: "待核对",
 };
 const RACKS = [1, 2, 3, 4, 5, 6];
 const CN = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
-const EMPTY = { rack_no: "", layer_no: "", cell_name: "", source: "", passage: "", density: "", freezing_medium: "", tube_count: "", depositor: "", frozen_on: "", remarks: "", needs_review: false };
+const EMPTY = { rack_no: "", layer_no: "", cell_name: "", source: "", passage: "", density: "", viability: "", freezing_medium: "", tube_count: "", depositor: "", frozen_on: "", remarks: "", needs_review: false };
 type Form = typeof EMPTY;
 // 下拉候选（台账里已有的值）
 type Options = Record<"cell_name" | "source" | "freezing_medium" | "depositor", string[]>;
@@ -46,13 +48,14 @@ const NO_OPTIONS: Options = { cell_name: [], source: [], freezing_medium: [], de
 
 export default function CellsClient({ initialReview }: { initialReview: boolean }) {
   const [cells, setCells] = useState<Cell[]>([]);
-  const [stats, setStats] = useState({ total: 0, review: 0, racks: [] as number[] });
-  const [filter, setFilter] = useState({ rack: "", layer: "", q: "", source: "", depositor: "", medium: "", review: initialReview });
+  const [stats, setStats] = useState({ total: 0, review: 0, pending: 0, racks: [] as number[] });
+  const [filter, setFilter] = useState({ rack: "", layer: "", q: "", source: "", depositor: "", medium: "", review: initialReview, pending: false });
   const [options, setOptions] = useState<Options>(NO_OPTIONS);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [isAdmin, setIsAdmin] = useState(false);
   const [editing, setEditing] = useState<Cell | "new" | null>(null);
   const [showImport, setShowImport] = useState(false);
+  const [labeling, setLabeling] = useState(false);
   const [error, setError] = useState("");
 
   const filterParams = useCallback(() => {
@@ -61,6 +64,7 @@ export default function CellsClient({ initialReview }: { initialReview: boolean 
       if (filter[k]) sp.set(k, filter[k]);
     }
     if (filter.review) sp.set("review", "1");
+    if (filter.pending) sp.set("pending", "1");
     return sp;
   }, [filter]);
 
@@ -159,11 +163,18 @@ export default function CellsClient({ initialReview }: { initialReview: boolean 
           <input type="checkbox" style={{ minHeight: 0 }} checked={filter.review} onChange={(e) => setFilter({ ...filter, review: e.target.checked })} />
           只看待核对（{stats.review}）
         </label>
+        {stats.pending > 0 && (
+          <label style={{ display: "flex", gap: 6, alignItems: "center", minHeight: 32 }}>
+            <input type="checkbox" style={{ minHeight: 0 }} checked={filter.pending} onChange={(e) => setFilter({ ...filter, pending: e.target.checked })} />
+            只看待补录（{stats.pending}）
+          </label>
+        )}
         <span className="spacer" />
         <button onClick={exportExcel} disabled={!cells.length}>
           {selectedIds.length ? `导出所选（${selectedIds.length} 条）` : `导出当前结果（${cells.length} 条）`}
         </button>
         <button onClick={() => setShowImport(!showImport)}>导入登记表</button>
+        <button onClick={() => setLabeling(true)}>新建冻存标签</button>
         <button className="primary" onClick={() => setEditing("new")}>新增记录</button>
       </div>
 
@@ -190,7 +201,7 @@ export default function CellsClient({ initialReview }: { initialReview: boolean 
                 <input type="checkbox" aria-label="全选" style={{ minHeight: 0 }} checked={allChecked}
                   onChange={() => setSelected(allChecked ? new Set() : new Set(cells.map((c) => c.id)))} />
               </th>
-              <th>位置</th><th>细胞名称</th><th>来源</th><th>代次</th><th>密度</th><th>冻存液</th>
+              <th>位置</th><th>细胞名称</th><th>来源</th><th>代次</th><th>密度</th><th>活率</th><th>冻存液</th>
               <th>管数</th><th>存放人</th><th>放入时间</th><th></th>
             </tr>
           </thead>
@@ -200,7 +211,10 @@ export default function CellsClient({ initialReview }: { initialReview: boolean 
                 <td>
                   <input type="checkbox" aria-label={`选择 ${c.cell_name}`} style={{ minHeight: 0 }} checked={selected.has(c.id)} onChange={() => toggle(c.id)} />
                 </td>
-                <td style={{ whiteSpace: "nowrap" }}>{c.rack_no} 号架 第{CN[c.layer_no]}层</td>
+                <td style={{ whiteSpace: "nowrap" }}>
+                  {c.rack_no ? `${c.rack_no} 号架 第${CN[c.layer_no ?? 0]}层` : ""}
+                  {c.entry_status === "pending" && <div><span className="badge-pending">待补录</span></div>}
+                </td>
                 <td className="pre">
                   {c.cell_name}
                   {c.needs_review && (
@@ -211,6 +225,7 @@ export default function CellsClient({ initialReview }: { initialReview: boolean 
                 <td>{c.source}</td>
                 <td>{c.passage}</td>
                 <td>{c.density}</td>
+                <td className="num">{c.viability !== null ? `${Number(c.viability)}%` : ""}</td>
                 <td>{c.freezing_medium}</td>
                 <td className="num nw">
                   {c.tube_count ?? (c.tube_count_raw ? <span className="muted">{c.tube_count_raw}</span> : "")}
@@ -225,7 +240,7 @@ export default function CellsClient({ initialReview }: { initialReview: boolean 
               </tr>
             ))}
             {!cells.length && (
-              <tr><td colSpan={11} className="muted">没有符合条件的记录</td></tr>
+              <tr><td colSpan={12} className="muted">没有符合条件的记录</td></tr>
             )}
           </tbody>
         </table>
@@ -235,6 +250,7 @@ export default function CellsClient({ initialReview }: { initialReview: boolean 
         只剩 1 管的记录以黄色标出。不勾选时导出当前筛选结果。
       </p>
 
+      {labeling && <CellLabelDialog options={options} onClose={() => setLabeling(false)} onDone={() => { setLabeling(false); load(); }} />}
       {editing && (
         <CellDialog cell={editing === "new" ? null : editing} isAdmin={isAdmin} options={options} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />
       )}
@@ -246,8 +262,10 @@ function CellDialog({ cell, isAdmin, options, onClose, onSaved }: { cell: Cell |
   const [form, setForm] = useState<Form>(() =>
     cell
       ? {
-          rack_no: String(cell.rack_no), layer_no: String(cell.layer_no), cell_name: cell.cell_name, source: cell.source,
-          passage: cell.passage, density: cell.density, freezing_medium: cell.freezing_medium,
+          rack_no: cell.rack_no === null ? "" : String(cell.rack_no), layer_no: cell.layer_no === null ? "" : String(cell.layer_no),
+          cell_name: cell.cell_name, source: cell.source,
+          passage: cell.passage, density: cell.density, viability: cell.viability === null ? "" : String(Number(cell.viability)),
+          freezing_medium: cell.freezing_medium,
           tube_count: cell.tube_count === null ? "" : String(cell.tube_count), depositor: cell.depositor,
           frozen_on: cell.frozen_on ?? "", remarks: cell.remarks, needs_review: cell.needs_review,
         }
@@ -328,6 +346,7 @@ function CellDialog({ cell, isAdmin, options, onClose, onSaved }: { cell: Cell |
           {suggest("source", "来源")}
           {text("passage", "代次")}
           {text("density", "细胞密度")}
+          {text("viability", "活率(%)", { inputMode: "decimal" })}
           {suggest("freezing_medium", "冻存液")}
           {suggest("depositor", "存放人")}
           <label className="field wide">
@@ -362,7 +381,8 @@ function CellDialog({ cell, isAdmin, options, onClose, onSaved }: { cell: Cell |
                     ? Object.entries(h.metadata_json.changes).map(([k, [a, b]]) => (
                         <div key={k}>{LABELS[k] ?? k}：{fmt(a)} → {fmt(b)}</div>
                       ))
-                    : h.action === "cell.create" ? "新增" : h.action === "cell.delete" ? "删除" : h.action}
+                    : h.action === "cell.create" ? "新增" : h.action === "cell.delete" ? "删除"
+                    : h.action === "cell.take" ? `扫码取出 ${h.metadata_json.count ?? ""} 支` : h.action}
                 </div>
               </div>
             ))}
@@ -378,4 +398,67 @@ function fmt(v: unknown) {
   if (v === true) return "是";
   if (v === false) return "否";
   return String(v);
+}
+
+type Printer = { id: number; name: string; is_default: boolean };
+
+// 新建冻存标签（docs/lab-qr-codes.md 4.2）：先打印「二维码 + 细胞名 + 日期」占位，冻存时手机扫码补录
+function CellLabelDialog({ options, onClose, onDone }: { options: Options; onClose: () => void; onDone: () => void }) {
+  const [form, setForm] = useState({ cell_name: "", passage: "", frozen_on: new Date().toLocaleDateString("sv-SE"), copies: "1", printer_id: "" });
+  const [printers, setPrinters] = useState<Printer[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api<{ printers: Printer[] }>("/api/v1/label-print/printers").then(
+      (r) => {
+        setPrinters(r.printers);
+        const p = r.printers.find((x) => x.is_default) ?? r.printers[0];
+        if (p) setForm((f) => ({ ...f, printer_id: String(p.id) }));
+      },
+      (e) => setError(errText(e))
+    );
+  }, []);
+  async function submit() {
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/v1/qr/cell-labels", {
+        method: "POST",
+        body: JSON.stringify({ ...form, copies: Number(form.copies), printer_id: Number(form.printer_id) }),
+      });
+      onDone();
+    } catch (e) {
+      setError(errText(e));
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="dialog-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="dialog">
+        <h2 style={{ marginTop: 0 }}>新建冻存标签</h2>
+        <div className="form-grid">
+          <label className="field wide">
+            细胞名称
+            <SuggestInput value={form.cell_name} options={options.cell_name} onChange={(v) => setForm({ ...form, cell_name: v })} />
+          </label>
+          <label className="field">代次<input value={form.passage} onChange={(e) => setForm({ ...form, passage: e.target.value })} /></label>
+          <label className="field">冻存日期<input type="date" value={form.frozen_on} onChange={(e) => setForm({ ...form, frozen_on: e.target.value })} /></label>
+          <label className="field">支数<input type="number" min={1} max={50} value={form.copies} onChange={(e) => setForm({ ...form, copies: e.target.value })} /></label>
+          <label className="field">
+            打印机
+            <select value={form.printer_id} onChange={(e) => setForm({ ...form, printer_id: e.target.value })}>
+              {printers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+        </div>
+        {error && <div className="error">{error}</div>}
+        <div className="dialog-actions">
+          <button onClick={onClose}>取消</button>
+          <button className="primary" disabled={busy || !form.cell_name.trim() || !form.printer_id} onClick={submit}>
+            {busy ? "打印中…" : `打印 ${form.copies || 0} 张`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }

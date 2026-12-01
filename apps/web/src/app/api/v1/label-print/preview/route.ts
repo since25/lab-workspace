@@ -2,7 +2,7 @@ import { requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { handle, HttpError, ok, readJson } from "@/lib/http";
 import { callLabelPrint, requireLabelPrinting } from "@/lib/label-print";
-import { expandByTubeCount, getSourceItems, labelRows, parseItemIds, parseSource, parseSourceFields } from "@/lib/label-sources";
+import { expandByTubeCount, getSourceItems, labelRows, parseItemIds, parseSource, parseSourceFields, qrCodesFor } from "@/lib/label-sources";
 import { parseTemplateDraft, resolveDraft, resolveTemplate } from "@/lib/label-templates";
 
 export const POST = handle(async (req: Request) => {
@@ -24,7 +24,7 @@ export const POST = handle(async (req: Request) => {
   }
   const printerId = typeof body.printer_id === "string" ? body.printer_id.trim() : "";
   const result = await callLabelPrint("/api/preview", {
-    rows: labelRows(items, source, fields, resolved.prefixes), layout: "two-up", template: resolved.template,
+    rows: labelRows(items, source, fields, resolved.prefixes, await qrCodesFor(source, resolved.template, items, user.id)), layout: "two-up", template: resolved.template,
     ...(resolved.style ? { style: resolved.style } : {}),
     ...(printerId ? { printer_id: printerId } : {}),
   });

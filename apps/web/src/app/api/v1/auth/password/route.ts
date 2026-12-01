@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import { audit } from "@/lib/audit";
-import { hashPassword, requireUser, validatePassword } from "@/lib/auth";
+import { hashPassword, requireUser, revokeDevices, validatePassword } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { HttpError, handle, ok, readJson } from "@/lib/http";
 
@@ -15,6 +15,8 @@ export const PATCH = handle(async (req: Request) => {
   const [row] = await query<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = $1", [user.id]);
   if (!row || !(await bcrypt.compare(current, row.password_hash))) throw new HttpError(400, "当前密码不正确");
   await query("UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1", [user.id, await hashPassword(next)]);
+  // 改密码后所有手机设备凭证失效
+  await revokeDevices(user.id);
   await audit(user.id, "auth.password_changed", "user", user.id, {}, req);
   return ok({ ok: true });
 });

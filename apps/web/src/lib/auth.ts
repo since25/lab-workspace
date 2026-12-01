@@ -112,3 +112,81 @@ export async function requireUser(role?: Role): Promise<SessionUser> {
   if (role === "admin" && u.role !== "admin") throw new HttpError(403, "需要管理员权限");
   return u;
 }
+
+// ---- 手机设备凭证（docs/lab-qr-codes.md 7.1）----
+// 手机登录时勾选「记住这台手机」后发放；只能用于扫码相关页面与接口（requireScanUser），
+// 最后一次使用起 180 天内有效；一个账号可有多张（Safari、微信等各一张）。
+export const DEVICE_COOKIE = "lab_device";
+const DEVICE_IDLE_DAYS = 180;
+// 浏览器 cookie 最长保留约 400 天；实际有效期以服务器端 expires_at 为准
+const DEVICE_COOKIE_DAYS = 400;
+
+export interface ScanUser extends SessionUser {
+  // 本次请求凭什么认的人：session = 正常登录；device = 设备凭证
+  via: "session" | "device";
+  device_id: number | null;
+  // 设备凭证上次输密码的时间（扫码登录电脑时超过 30 天需再输一次）
+  password_at: Date | null;
+}
+
+// 从 User-Agent 粗略写出「iPhone · 微信」之类的设备描述，只用于「我的设备」列表辨认
+export function describeDevice(ua: string): string {
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "安卓"
+    : /Windows/.test(ua) ? "Windows" : /Mac OS X/.test(ua) ? "Mac" : "其他设备";
+  const app = /MicroMessenger/.test(ua) ? "微信" : /EdgA?\//.test(ua) ? "Edge" : /CriOS|Chrome\//.test(ua) ? "Chrome"
+    : /Firefox|FxiOS/.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "浏览器";
+  return `${os} · ${app}`;
+}
+
+export async function issueDeviceToken(userId: number, ua: string) {
+  const token = randomBytes(32).toString("base64url");
+  await query(
+    `INSERT INTO device_tokens(token_hash, user_id, device_desc, expires_at)
+     VALUES ($1, $2, $3, now() + interval '${DEVICE_IDLE_DAYS} days')`,
+    [tokenHash(token), userId, describeDevice(ua)]
+  );
+  const jar = await cookies();
+  jar.set(DEVICE_COOKIE, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.COOKIE_SECURE === "true",
+    path: "/",
+    expires: new Date(Date.now() + DEVICE_COOKIE_DAYS * 86400_000),
+  });
+}
+
+// 当前浏览器的设备凭证编号（退出登录时一并注销）
+export async function currentDeviceId(): Promise<number | null> {
+  const token = (await cookies()).get(DEVICE_COOKIE)?.value;
+  if (!token) return null;
+  const [row] = await query<{ id: number }>("SELECT id FROM device_tokens WHERE token_hash = $1", [tokenHash(token)]);
+  return row?.id ?? null;
+}
+
+// 注销某人的全部设备凭证（改密码、重置密码、停用账号时）
+export async function revokeDevices(userId: number) {
+  await query("UPDATE device_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL", [userId]);
+}
+
+// 扫码相关页面与接口用：先认正常登录，没有再认设备凭证。每次使用把有效期顺延 180 天。
+export async function getScanUser(): Promise<ScanUser | null> {
+  const u = await getCurrentUser();
+  if (u) return { ...u, via: "session", device_id: null, password_at: null };
+  const token = (await cookies()).get(DEVICE_COOKIE)?.value;
+  if (!token) return null;
+  const [row] = await query<SessionUser & { device_id: number; password_at: Date }>(
+    `UPDATE device_tokens d SET last_used_at = now(), expires_at = now() + interval '${DEVICE_IDLE_DAYS} days'
+       FROM users u
+      WHERE d.token_hash = $1 AND u.id = d.user_id AND d.revoked_at IS NULL AND d.expires_at > now() AND u.is_active
+      RETURNING u.id, u.username, u.display_name, u.role, u.freezer_view_all, u.label_print_enabled,
+                d.id AS device_id, d.password_at`,
+    [tokenHash(token)]
+  );
+  return row ? { ...row, via: "device" } : null;
+}
+
+export async function requireScanUser(): Promise<ScanUser> {
+  const u = await getScanUser();
+  if (!u) throw new HttpError(401, "请先登录");
+  return u;
+}

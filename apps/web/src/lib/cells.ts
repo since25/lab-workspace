@@ -9,6 +9,7 @@ export const CELL_FIELDS = [
   "source",
   "passage",
   "density",
+  "viability",
   "freezing_medium",
   "tube_count",
   "depositor",
@@ -25,6 +26,7 @@ export const CELL_LABELS: Record<string, string> = {
   source: "来源",
   passage: "代次",
   density: "细胞密度",
+  viability: "活率(%)",
   freezing_medium: "冻存液",
   tube_count: "管数",
   depositor: "存放人",
@@ -49,6 +51,7 @@ export function cellFilter(sp: URLSearchParams): { where: string; params: unknow
   if (str(sp.get("rack"))) add("c.rack_no = ?", Number(sp.get("rack")));
   if (str(sp.get("layer"))) add("c.layer_no = ?", Number(sp.get("layer")));
   if (sp.get("review") === "1") where.push("c.needs_review");
+  if (sp.get("pending") === "1") where.push("c.entry_status = 'pending'");
   for (const [param, col] of EXACT_FILTERS) {
     if (str(sp.get(param))) add(`c.${col} = ?`, str(sp.get(param)));
   }
@@ -79,6 +82,14 @@ export function parseCellInput(body: Record<string, unknown>, partial: boolean):
       case "layer_no":
         out[k] = int(v, "层", 1, 10);
         break;
+      case "viability": {
+        // 活率（%）：可空；允许带 % 号
+        const s = str(v).replace(/%$/, "");
+        const n = Number(s);
+        if (s !== "" && !(Number.isFinite(n) && n >= 0 && n <= 100)) throw new HttpError(400, "活率必须是 0–100 的数字");
+        out[k] = s === "" ? null : n;
+        break;
+      }
       case "tube_count":
         out[k] = str(v) === "" ? null : int(v, "管数", 0);
         break;

@@ -355,3 +355,24 @@ table.sheet-table td.sheet-cell.conflict { background: var(--warn-bg); }
 .box-preview { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); font-size: 14px; }
 .box-preview tr.bad td { background: var(--danger-soft); color: var(--danger); }
 .box-preview tr.bad td.muted { color: var(--danger); }
+
+/* 统一二维码（docs/lab-qr-codes.md）：登录页扫码、码页信息表、待放入提示 */
+.check { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+.qr-login { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.qr-box { position: relative; width: 220px; height: 220px; padding: 0; border: 1px solid var(--border); background: #fff; display: grid; place-items: center; }
+.qr-box:disabled { cursor: default; opacity: 1; }
+.qr-box svg { width: 100%; height: 100%; }
+.qr-over { position: absolute; inset: 0; display: grid; place-items: center; font-size: 14px; color: var(--text); }
+.qr-login p.muted { margin: 0; font-size: 13px; }
+.kv { list-style: none; margin: 0 0 12px; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.kv li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--border-soft); font-size: 15px; }
+.kv li:last-child { border-bottom: none; }
+.kv li > span:first-child { color: var(--muted); flex: none; }
+.kv li > span:last-child { text-align: right; word-break: break-all; }
+.place-banner { display: flex; gap: 10px; align-items: center; padding: 10px 12px; margin-bottom: 12px; border-radius: var(--radius-lg); background: var(--primary-soft); border: 1px solid var(--primary); }
+.place-banner > span { flex: 1; word-break: break-all; }
+.place-banner button { min-height: 40px; }
+.qr-choices { display: flex; flex-direction: column; gap: 10px; }
+.qr-choices > button { min-height: 48px; font-size: 16px; text-align: left; }
+.badge-pending { padding: 1px 8px; border-radius: 4px; background: var(--warning-soft, #fdf3dc); color: var(--warning, #8a5a00); font-size: 13px; }
+.qr-more { display: flex; gap: 16px; flex-wrap: wrap; margin: 4px 0 12px; font-size: 14px; }

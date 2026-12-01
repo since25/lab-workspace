@@ -4,8 +4,11 @@
 
 ## 认证
 
-- `POST /auth/login`：用户名/密码登录（连续失败 5 次锁定 15 分钟）
-- `POST /auth/logout`：注销
+- `POST /auth/login`：用户名/密码登录（连续失败 5 次锁定 15 分钟）；带 `remember_device: true` 时另发手机设备凭证（cookie `lab_device`，最后一次使用起 180 天有效），见 `lab-qr-codes.md` 7.1
+- `POST /auth/logout`：注销；这台设备记住过手机的，一并注销其设备凭证
+- `GET /auth/devices`、`DELETE /auth/devices/:id`：我的设备（需正常登录）；改密码、管理员重置密码或停用账号时全部设备凭证失效；管理员 `PATCH /admin/users/:id {revoke_devices: true}` 注销某人全部设备
+- 电脑扫码登录（`lab-qr-codes.md` 7.2）：`POST /auth/qr-login`（未登录可调，返回 `{code, secret, url, expires_at}`，2 分钟有效）→ 手机 `GET /auth/qr-login/:code` 看电脑信息、`POST /auth/qr-login/:code {action: "approve"|"reject", password?}`（设备凭证超过 30 天没输密码时需 `password`，否则 `428`）→ 电脑 `POST /auth/qr-login/:code/claim {secret}` 领取会话（一次性，返回 `{status}`：`waiting`/`ok`/`rejected`/`expired`/`used`）
+- **扫码范围**：设备凭证只能调用 `/qr/*`、`/auth/qr-login/:code`（手机端）、盒子页用到的 `GET /freezer/containers`、`GET /freezer/containers/:id/scan`、`POST /freezer/samples`、`POST /freezer/samples/batch`、`POST /freezer/ocr` 与 `GET /label-print/printers`；其余接口只认正常登录
 - `GET /auth/me`：当前用户
 - `PATCH /auth/password`：修改自己的密码
 - `GET /health`：健康检查（无需登录，只返回数据库与分析服务是否可用）
@@ -94,7 +97,25 @@
 - `POST /freezer/samples/batch`：`{ids, action: remove|move, note?, container_id? | new_container?}`
 - `POST /freezer/samples`、`POST /freezer/samples/batch` 可另带 `via: "qr"`（从盒子二维码页操作）与 `input: "text" | "ocr"`（快速录入的来源），只写入操作记录，便于统计使用量
 - `GET /freezer/containers/:id/scan`：盒子二维码页数据。`access` 为 `owner`（自己的盒子）、`shared`（公共盒）、`view`（管理员或「冰箱总览」只读看别人的）、`limited`（普通成员看别人的，只返回盒子名、位置、主人，`samples` 为 `null`）；另返回 `can_store`、`can_print`、`ocr`（拍照识别是否启用）与在库样品（含 `mine`）。盒子不存在 `404`「这个盒子已不在系统里」
+- `GET /freezer/containers/:id/scan` 另返回 `pending_place`：本人 10 分钟内激活过的样品（`{name}`），扫到能存入的其他盒子时提示「放进这个盒子？」
 - `POST /freezer/ocr`：拍照识别，`multipart/form-data` 字段 `image`（jpg/png，≤10 MB）；转给本机识别服务后按「行列还原」整理成快速录入文本行 `{lines: string[]}`。未启用 `503`、格式不对 `415`、排队过多 `429`
+
+## 统一二维码（`lab-qr-codes.md`）
+
+码内容为 `<LAB_PUBLIC_URL>/q/<短码>`（7 位，不含 0 O 1 I L）。以下接口均接受正常登录或设备凭证，另注明的除外。
+
+- `GET /qr/:code`：扫码页数据。`status` 为 `blank` / `bound` / `void`；已绑定时按 `kind` 返回：`freezer_box` → `box_id`；`freezer_sample` → `sample`（无权看时 `limited: true`，只给主人姓名）与 `mine`；`cell_batch` → `cell`（含 `viability`、`entry_status`）与 `takes`（取用记录）。另有 `can_print`、`can_void`。不是本系统的码 `404`
+- `POST /qr/:code/bind`：空白码绑定，`{kind: "freezer_box"|"freezer_sample"|"cell_batch", target_id}`，或 `{kind: "cell_batch", cell: {...}}` 新建细胞批次（未填架号/层为待补录，冻存人默认本人）。绑定样品后自动记为待放入。已绑定 `409`
+- `POST /qr/:code/void`：作废（绑定人或管理员）
+- `POST /qr/:code/cell`：补录 / 修改细胞批次，必须有架号与层，保存后为在库
+- `POST /qr/:code/take {count}`：取出细胞 N 支，写 `cell.take` 操作记录（取用人、支数）；待补录或超出剩余 `409`
+- `POST /qr/:code/carry`：把自己的样品记为待放入（10 分钟）；`POST /qr/place {container_id}` 放入；`DELETE /qr/place` 忽略
+- `POST /qr/decode`：拍盒子码，`multipart/form-data` 字段 `image`，经本机识别服务解出二维码，返回 `{container_id}`；认不出 `422`
+- `GET /qr/search?kind=freezer_sample|cell_batch&q=`：「关联已有记录」搜索（样品只搜自己的在库样品）
+- `POST /qr/:code/print {printer_id, copies}`：重打本码标签（同一张码，文字取最新数据），受「标签打印」开关约束
+- `POST /qr/blank {count ≤100, preset_name?, printer_id}`：印空白码（需正常登录与标签打印权限）
+- `POST /qr/cell-labels {cell_name, passage?, frozen_on?, copies ≤50, printer_id}`：新建冻存标签，建待补录细胞批次 + 一张码，同码打印 N 份（需正常登录与标签打印权限）
+- `GET /cells` 支持 `pending=1` 只看待补录，`stats.pending` 为待补录条数；细胞字段新增 `viability`（活率 %，0–100）
 
 ## 留言板
 

@@ -113,3 +113,22 @@ def test_real_engine_reads_printed_text():
     img.save(buf, "PNG")
     texts = " ".join(b["text"] for b in worker.recognize(buf.getvalue()))
     assert "HEK293" in texts and "P2025-01" in texts
+
+
+def test_qr_mode_passes_flag_and_returns_texts(base, monkeypatch):
+    # 假解码进程：收到 --qr 参数时返回二维码内容
+    fake_worker(monkeypatch, "import sys,json;sys.stdin.buffer.read();"
+                             "print(json.dumps({'texts':['http://x/q/ABCDEFG'] if '--qr' in sys.argv else []}))")
+    status, body = call(base + "/qr", PNG)
+    assert status == 200 and body["texts"] == ["http://x/q/ABCDEFG"]
+
+
+def test_real_decoder_reads_generated_qr():
+    """装了 OpenCV 与 segno 时，用真实解码器读一张生成的二维码图片（缺库时跳过）。"""
+    pytest.importorskip("cv2")
+    segno = pytest.importorskip("segno")
+    from ocr import worker
+
+    buf = io.BytesIO()
+    segno.make("http://10.0.0.1:3000/q/ABCDEFG", error="m").save(buf, kind="png", scale=8, border=4)
+    assert worker.decode_qr(buf.getvalue()) == ["http://10.0.0.1:3000/q/ABCDEFG"]

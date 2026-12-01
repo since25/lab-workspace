@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, errText } from "@/lib/client";
 
 export default function AccountPage() {
@@ -20,7 +20,7 @@ export default function AccountPage() {
         body: JSON.stringify({ current_password: f.get("current_password"), new_password: f.get("new_password") }),
       });
       form.reset();
-      setMsg("密码已修改");
+      setMsg("密码已修改，所有手机需重新登录");
     } catch (err) {
       setError(errText(err));
     }
@@ -39,6 +39,55 @@ export default function AccountPage() {
         {msg && <p>{msg}</p>}
         <button className="primary">保存</button>
       </form>
+      <Devices />
+    </>
+  );
+}
+
+type Device = { id: number; device_desc: string; created_at: string; last_used_at: string; current: boolean };
+const day = (s: string) => new Date(s).toLocaleDateString("zh-CN");
+
+// 我的设备：手机勾选「记住这台手机」后的设备凭证，可逐个注销（docs/lab-qr-codes.md 7.1）
+function Devices() {
+  const [list, setList] = useState<Device[] | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(() => {
+    api<{ devices: Device[] }>("/api/v1/auth/devices").then((r) => setList(r.devices), (e) => setError(errText(e)));
+  }, []);
+  useEffect(load, [load]);
+
+  async function revoke(d: Device) {
+    if (!window.confirm(`注销「${d.device_desc}」？该设备扫码需重新登录。`)) return;
+    try {
+      await api(`/api/v1/auth/devices/${d.id}`, { method: "DELETE" });
+      load();
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  return (
+    <>
+      <h1>我的设备</h1>
+      <div className="panel" style={{ maxWidth: 560 }}>
+        {error && <div className="error">{error}</div>}
+        {list && !list.length && <p className="muted">没有记住的手机</p>}
+        {list && list.length > 0 && (
+          <table>
+            <thead><tr><th>设备</th><th>绑定</th><th>最近使用</th><th></th></tr></thead>
+            <tbody>
+              {list.map((d) => (
+                <tr key={d.id}>
+                  <td>{d.device_desc}{d.current ? "（本机）" : ""}</td>
+                  <td>{day(d.created_at)}</td>
+                  <td>{day(d.last_used_at)}</td>
+                  <td><button className="danger" onClick={() => revoke(d)}>注销</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
     </>
   );
 }

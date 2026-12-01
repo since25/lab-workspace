@@ -1,13 +1,14 @@
-import { requireUser } from "@/lib/auth";
+import { requireScanUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { formatLocation, type ContainerPos } from "@/lib/freezer";
 import { boxAccess, canSeeSamples, canStoreInto } from "@/lib/freezer-box";
 import { CONTAINER_SQL } from "@/lib/freezer-server";
 import { HttpError, handle, ok } from "@/lib/http";
+import { getPendingPlace } from "@/lib/qr-place";
 
 // 扫盒子二维码打开的页面数据：按访问级别返回可见内容与可做操作
 export const GET = handle(async (_req: Request, ctx: RouteContext<"/api/v1/freezer/containers/[id]/scan">) => {
-  const user = await requireUser();
+  const user = await requireScanUser();
   const id = Number((await ctx.params).id);
   if (!Number.isInteger(id) || id < 1) throw new HttpError(404, "这个盒子已不在系统里");
   const [ct] = await query<ContainerPos & { id: number; owner_id: number; is_shared: boolean; owner_name: string }>(
@@ -28,7 +29,11 @@ export const GET = handle(async (_req: Request, ctx: RouteContext<"/api/v1/freez
         )
       ).map(({ owner_id, ...s }) => ({ ...s, mine: owner_id === user.id }))
     : null;
+  // 刚激活的物品：扫到能存入的盒子时提示「放进这个盒子？」（docs/lab-qr-codes.md 4.4）
+  const pending = canStoreInto(access) ? await getPendingPlace(null, user.id) : null;
+  const pendingPlace = pending && !(pending.status === "stored" && pending.container_id === id) ? { name: pending.name } : null;
   return ok({
+    pending_place: pendingPlace,
     container: {
       id: ct.id, name: ct.name, kind: ct.kind, is_shared: ct.is_shared, owner_name: ct.owner_name,
       location: formatLocation(ct),

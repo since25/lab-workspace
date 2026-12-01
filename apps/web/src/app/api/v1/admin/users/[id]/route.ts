@@ -1,5 +1,5 @@
 import { audit } from "@/lib/audit";
-import { hashPassword, requireUser, validatePassword } from "@/lib/auth";
+import { hashPassword, requireUser, revokeDevices, validatePassword } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { HttpError, handle, ok, readJson, str } from "@/lib/http";
 
@@ -46,11 +46,13 @@ export const PATCH = handle(async (req: Request, ctx: RouteContext<"/api/v1/admi
     sets.push("failed_attempts = 0", "locked_until = NULL");
     meta.password_reset = true;
   }
-  if (!sets.length) throw new HttpError(400, "没有要修改的内容");
-  const rows = await query(`UPDATE users SET ${sets.join(", ")}, updated_at = now() WHERE id = $1 RETURNING id`, vals);
+  if (body.revoke_devices === true) meta.revoke_devices = true;
+  if (!sets.length && !meta.revoke_devices) throw new HttpError(400, "没有要修改的内容");
+  const rows = await query(`UPDATE users SET ${[...sets, "updated_at = now()"].join(", ")} WHERE id = $1 RETURNING id`, vals);
   if (!rows[0]) throw new HttpError(404, "用户不存在");
-  // 停用或重置密码后让该用户已有的登录失效
+  // 停用或重置密码后让该用户已有的登录与手机设备凭证失效；管理员也可单独注销其全部设备
   if (body.is_active === false || body.password !== undefined) await query("DELETE FROM sessions WHERE user_id = $1", [id]);
+  if (body.is_active === false || body.password !== undefined || meta.revoke_devices) await revokeDevices(id);
   await audit(admin.id, "admin.user_update", "user", id, meta, req);
   return ok({ ok: true });
 });

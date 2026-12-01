@@ -4,6 +4,8 @@ import { assetDisplayDepartments } from "./assets-list";
 import { formatLocation } from "./freezer";
 import { canViewAllFreezer, type SessionUser } from "./auth";
 import type { MaterialQuery } from "./materials-list";
+import { withTransaction } from "./db";
+import { ensureCodes, publicBase, qrUrl, type QrKind } from "./qr";
 
 // 标签打印的数据来源：部门物料、冰箱样品、冰箱盒子（二维码）、固定资产、细胞冻存、自定义 CSV。
 // 每个来源声明可打印字段（同时作为表格列）和取数 SQL，页面与接口都按这里生成，
@@ -134,7 +136,7 @@ export const TEMPLATES = [
   { key: "name-detail", label: "名称 + 字段", hint: "名称大字，其余字段逐行；最常用" },
   { key: "uniform", label: "等宽全字段", hint: "名称与字段同字号，信息更紧凑" },
   { key: "name-only", label: "仅名称", hint: "超大名称，适合货架、抽屉" },
-  { key: "qr-name", label: "二维码 + 盒名", hint: "左侧二维码，手机扫码打开盒子页；只用于冰箱盒子" },
+  { key: "qr-name", label: "二维码 + 文字", hint: "左侧二维码，手机扫码查看与登记；用于冰箱盒子、冰箱样品、细胞冻存" },
 ] as const;
 export type TemplateKey = typeof TEMPLATES[number]["key"];
 export const TEMPLATE_KEYS = TEMPLATES.map((t) => t.key) as TemplateKey[];
@@ -372,7 +374,8 @@ export async function getSourceItems(db: MaterialQuery, source: SourceKey, ids: 
 
 // 名称走 sample（大字），其余字段按「标签：值」逐行拼进 note；空值自动跳过。
 // 自定义模板传 prefixes 时，字段前缀按模板原样拼（可为空，表示只打值）。
-export function labelRows(items: SourceItem[], source: SourceKey, fields: string[], prefixes?: Record<string, string>) {
+// codes：二维码模板时每条记录对应的码（id → 短码），右侧文字只打值不加前缀（地方小）。
+export function labelRows(items: SourceItem[], source: SourceKey, fields: string[], prefixes?: Record<string, string>, codes?: Map<number, string>) {
   const def = source !== "custom" ? sourceDef(source) : null;
   return items.map((item) => {
     const values = fields
@@ -381,26 +384,27 @@ export function labelRows(items: SourceItem[], source: SourceKey, fields: string
     if (!values.length) throw new HttpError(400, `记录「${String(item.name ?? item.item_name ?? item.asset_name ?? item.cell_name ?? item.title ?? item.id)}」没有可打印内容`);
     const [first, ...rest] = values;
     const prefix = (v: { key: string; label: string }) => prefixes && v.key in prefixes ? prefixes[v.key] : `${v.label}：`;
-    if (source === "freezer_box") {
-      // 盒子标签只打值不加「位置：」前缀，另带二维码网址
-      return { sample: first.value, note: rest.map((v) => v.value).join("；"), qr: boxQrUrl(item.id) };
-    }
+    const code = codes?.get(item.id);
+    if (code) return { sample: first.value, note: rest.map((v) => v.value).join("；"), qr: qrUrl(code) };
     return { sample: first.value, note: rest.map((v) => `${prefix(v)}${v.value}`).join("；") };
   });
 }
 
-// 盒子二维码内容：<LAB_PUBLIC_URL>/f/b/<盒子编号>。地址由管理员在 lab.env 配置（单位内网地址），未配置时不打印
-export function boxQrUrl(id: number): string {
-  const base = (process.env.LAB_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
-  if (!/^https?:\/\/[^\s/]+$/.test(base)) throw new HttpError(400, "管理员尚未配置二维码地址（lab.env 中的 LAB_PUBLIC_URL），暂不能打印盒子标签");
-  return `${base}/f/b/${id}`;
+// 能打二维码的来源 → 码绑定的对象类型（docs/lab-qr-codes.md 6）
+export const QR_SOURCE_KIND: Partial<Record<SourceKey, QrKind>> = { freezer_box: "freezer_box", freezer: "freezer_sample", cells: "cell_batch" };
+
+// 二维码模板：为每条记录取码（已有就用原来那张，重打同一张码）；其他模板返回 undefined
+export async function qrCodesFor(source: SourceKey, template: TemplateKey, items: SourceItem[], userId: number) {
+  const kind = QR_SOURCE_KIND[source];
+  if (template !== "qr-name" || !kind) return undefined;
+  publicBase(); // 地址未配置时直接提示，不生成码
+  return withTransaction((c) => ensureCodes(c, kind, items.map((i) => i.id), userId));
 }
 
-// 二维码模板只用于冰箱盒子，冰箱盒子也只用二维码模板
+// 冰箱盒子只用二维码模板；二维码模板只用于能扫码的来源
 export function checkTemplateForSource(source: SourceKey, template: TemplateKey) {
-  if ((source === "freezer_box") !== (template === "qr-name")) {
-    throw new HttpError(400, source === "freezer_box" ? "冰箱盒子只能用「二维码 + 盒名」模板" : "「二维码 + 盒名」模板只用于冰箱盒子");
-  }
+  if (source === "freezer_box" && template !== "qr-name") throw new HttpError(400, "冰箱盒子只能用「二维码 + 文字」模板");
+  if (template === "qr-name" && !QR_SOURCE_KIND[source]) throw new HttpError(400, "「二维码 + 文字」模板只用于冰箱盒子、冰箱样品和细胞冻存");
 }
 
 // 细胞冻存场景：若开启按管数打印，每条记录按在库管数展开多份（单条上限 50 份，<=0 或空按 1 份）
