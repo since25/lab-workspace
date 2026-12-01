@@ -19,6 +19,7 @@ $PgData   = "$DataRoot\pgdata"
 $Jobs     = "$DataRoot\jobs"
 $Logs     = "$DataRoot\logs"
 $Backups  = "$DataRoot\backups"
+$Files    = "$DataRoot\files"     # 试剂附件等上传文件（docs/lab-qr-codes.md 5.2），每日备份时镜像到 backups\files
 $EnvFile  = "$Root\config\lab.env"
 $PgSvc    = 'lab-workspace-postgresql'
 $WebPort  = 3000
@@ -49,7 +50,7 @@ foreach ($p in @($WebPort, $RPort, $PgPort, $OcrPort)) {
   }
 }
 
-foreach ($d in @("$Root\config", "$Root\app", $DataRoot, $Jobs, $Logs, $Backups)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+foreach ($d in @("$Root\config", "$Root\app", $DataRoot, $Jobs, $Logs, $Backups, $Files)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 
 # ---------- 1. 运行环境 ----------
 if (-not (Test-Path "$Root\node\node.exe")) {
@@ -121,6 +122,7 @@ if ($envText -notmatch '(?m)^\s*LAB_PUBLIC_URL=') {
   if ($ip) { $add += "LAB_PUBLIC_URL=http://${ip}:$WebPort" } else { Step '提示：没找到 10.129.* 内网地址，请在 lab.env 手动补 LAB_PUBLIC_URL=http://<内网地址>:3000 后重启网页服务' }
 }
 if ($envText -notmatch '(?m)^\s*OCR_ENABLED=') { $add += 'OCR_ENABLED=true' }
+if ($envText -notmatch '(?m)^\s*LAB_FILES_DIR=') { $add += "LAB_FILES_DIR=$Files" }
 if ($add.Count) {
   Step "补充配置项：$(($add | ForEach-Object { $_.Split('=')[0] }) -join '、')"
   if (-not $envText.EndsWith("`n")) { Add-Content -Path $EnvFile -Value '' -Encoding ASCII }

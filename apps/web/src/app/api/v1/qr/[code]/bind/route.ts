@@ -4,12 +4,15 @@ import { withTransaction } from "@/lib/db";
 import { HttpError, handle, ok, readJson, str } from "@/lib/http";
 import { canBindBox, getCode, loadBox, loadSample, parseCellEntry } from "@/lib/qr-targets";
 import { setPendingPlace } from "@/lib/qr-place";
+import { insertItems, insertProduct, parseItem, parseProduct } from "@/lib/reagents";
 
 // 空白码绑定（docs/lab-qr-codes.md 4.1–4.3）：
 // - {kind: "freezer_box", target_id}：自己的盒子或公共盒
 // - {kind: "freezer_sample", target_id}：自己的样品；绑定后记为「待放入」，接着扫盒子码即可放入
 // - {kind: "cell_batch", target_id}：已有细胞批次
 // - {kind: "cell_batch", cell: {...}}：扫码新建细胞批次（填了位置即在库，否则待补录）；冻存人默认本人
+// - {kind: "reagent_item", product_id | product: {...}, received_at?, expires_on?, material_id?}：一瓶一码登记试剂；
+//   时间不填取服务器当前时间；登记后记为待放入，接着扫盒子码即可放入
 export const POST = handle(async (req: Request, ctx: RouteContext<"/api/v1/qr/[code]/bind">) => {
   const user = await requireScanUser();
   const body = await readJson(req);
@@ -42,6 +45,17 @@ export const POST = handle(async (req: Request, ctx: RouteContext<"/api/v1/qr/[c
         const r = Number.isInteger(targetId) ? await c.query("SELECT id FROM cell_inventory WHERE id = $1", [targetId]) : { rowCount: 0 };
         if (!r.rowCount) throw new HttpError(404, "细胞记录不存在");
       }
+    } else if (kind === "reagent_item") {
+      let productId = Number(body.product_id);
+      if (body.product && typeof body.product === "object") {
+        productId = await insertProduct(c, parseProduct(body.product as Record<string, unknown>), user.id);
+        await audit(user.id, "reagent.create", "reagent", productId, { via: "qr" }, req, c);
+      } else if (!Number.isInteger(productId) || !(await c.query("SELECT 1 FROM reagent_products WHERE id = $1", [productId])).rowCount) {
+        throw new HttpError(404, "品种不存在");
+      }
+      const item = parseItem(body);
+      [targetId] = await insertItems(c, productId, { ...item, container_id: null }, 1, user.id);
+      await audit(user.id, "reagent_item.create", "reagent", productId, { count: 1, item_ids: [targetId], via: "qr" }, req, c);
     } else {
       throw new HttpError(400, "不支持的绑定类型");
     }
@@ -49,7 +63,7 @@ export const POST = handle(async (req: Request, ctx: RouteContext<"/api/v1/qr/[c
       "UPDATE qr_codes SET status = 'bound', target_kind = $2, target_id = $3, bound_by = $4, bound_at = now() WHERE code = $1",
       [row.code, kind, targetId, user.id]
     );
-    if (kind === "freezer_sample") await setPendingPlace(c, user.id, row.code);
+    if (kind === "freezer_sample" || kind === "reagent_item") await setPendingPlace(c, user.id, row.code);
     await audit(user.id, "qr.bind", "qr_code", row.code, { kind, target_id: targetId, via: "qr" }, req, c);
     return { kind, target_id: targetId };
   });

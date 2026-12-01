@@ -131,6 +131,16 @@
 - `login_qr_requests`：电脑扫码登录，`code`（印在二维码里）, `secret_hash`（只有电脑知道原文，凭它领取会话）, `pc_desc`, `status`（`waiting` / `approved` / `rejected` / `used`）, `user_id`, `expires_at`（2 分钟）。
 - `qr_pending_place`：每人一条「刚激活的物品」，10 分钟内扫盒子码可一键放入。
 
+### reagent_products / reagent_components / reagent_items / reagent_attachments（试剂档案，迁移 022）
+
+见 `lab-qr-codes.md` 第 5 节。
+
+- `reagent_products`：品种，`name`, `kind`（`commercial` / `homemade` / `other`）, `brand`, `catalog_no`（货号，可空）, `spec`, `storage`, `remarks`, `created_by`。有货号时 `lower(brand) + lower(catalog_no)` 唯一；没货号时 `lower(name) + lower(brand) + lower(spec)` 唯一。
+- `reagent_components`：组分，`product_id`（随品种删除）, `code`（自由填写，可无规律）, `name`, `storage`, `sort`。修改品种时按 `id` 更新，保留的组分 `id` 不变。
+- `reagent_items`：实物（一盒 / 一瓶），`product_id`（有实物时品种不能删）, `received_at`（入库 / 配制时间）, `operator_id`, `expires_on`, `opened_on`, `container_id`（所在冰箱盒子，可空）, `location`（自由文字）, `material_id`（关联采购记录，可空）, `status`（`unopened` / `in_use` / `used_up`）。库存 = 未用完的条数。
+- `reagent_attachments`：附件，挂在品种上；`filename`（原文件名只存这里）, `mime`, `size`, `sha256`（文件按摘要存在 `LAB_FILES_DIR\reagents\<前两位>\<摘要>`，内容相同只存一份）, `uploaded_by`, `deleted_at`（删除只做标记，满 30 天后在下次上传时清理文件与记录）。
+- `qr_codes`：`target_kind` 增加 `reagent_item`；新增 `component_id`（组分管码 = 某实物 + 某组分）。
+
 ### import_batches
 
 `id`, `dataset_type`（cells/materials/assets）, `filename`, `row_count`, `accepted_count`, `rejected_count`, `review_count`, `created_by`, `created_at`, `status`, `error_summary`（问题行的工作表、行号、原因）

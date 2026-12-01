@@ -4,7 +4,7 @@ import { formatLocation, type ContainerPos } from "@/lib/freezer";
 import { boxAccess, canSeeSamples, canStoreInto } from "@/lib/freezer-box";
 import { CONTAINER_SQL } from "@/lib/freezer-server";
 import { HttpError, handle, ok } from "@/lib/http";
-import { getPendingPlace } from "@/lib/qr-place";
+import { getPendingPlace, needsPlacing } from "@/lib/qr-place";
 
 // 扫盒子二维码打开的页面数据：按访问级别返回可见内容与可做操作
 export const GET = handle(async (_req: Request, ctx: RouteContext<"/api/v1/freezer/containers/[id]/scan">) => {
@@ -31,7 +31,7 @@ export const GET = handle(async (_req: Request, ctx: RouteContext<"/api/v1/freez
     : null;
   // 刚激活的物品：扫到能存入的盒子时提示「放进这个盒子？」（docs/lab-qr-codes.md 4.4）
   const pending = canStoreInto(access) ? await getPendingPlace(null, user.id) : null;
-  const pendingPlace = pending && !(pending.status === "stored" && pending.container_id === id) ? { name: pending.name } : null;
+  const pendingPlace = pending && needsPlacing(pending, id) ? { name: pending.name } : null;
   return ok({
     pending_place: pendingPlace,
     container: {
