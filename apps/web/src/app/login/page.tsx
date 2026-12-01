@@ -6,6 +6,9 @@ import { safeNext } from "@/lib/next-path";
 import { qrPath } from "@/lib/qr-svg";
 
 const nextPath = () => safeNext(new URLSearchParams(window.location.search).get("next"));
+// 从扫码页跳来登录（/q、/l、/f/b）时才提供「记住这台手机」：记住后只能扫码与登记
+const SCAN_NEXT = /^\/(q|l|f\/b)\//;
+const subscribeNone = () => () => {};
 // 手机（触屏窄屏）默认勾选「记住这台手机」，电脑默认用扫码登录
 const PHONE_QUERY = "(pointer: coarse) and (max-width: 820px)";
 const subscribePhone = (cb: () => void) => {
@@ -37,6 +40,7 @@ export default function LoginPage() {
 }
 
 function PasswordLogin({ phone }: { phone: boolean }) {
+  const fromScan = useSyncExternalStore(subscribeNone, () => SCAN_NEXT.test(nextPath()), () => false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -68,9 +72,11 @@ function PasswordLogin({ phone }: { phone: boolean }) {
         密码
         <input name="password" type="password" autoComplete="current-password" required />
       </label>
-      <label className="check">
-        <input type="checkbox" name="remember" defaultChecked={phone} key={String(phone)} /> 记住这台手机
-      </label>
+      {fromScan && (
+        <label className="check">
+          <input type="checkbox" name="remember" defaultChecked={phone} key={String(phone)} /> 记住这台手机
+        </label>
+      )}
       {error && <div className="error">{error}</div>}
       <button className="primary" disabled={busy}>
         {busy ? "登录中…" : "登录"}

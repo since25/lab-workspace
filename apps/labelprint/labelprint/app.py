@@ -124,6 +124,9 @@ def create_app():
     @app.get("/api/status")
     def api_status():
         printer_id = (request.args.get("printer_id") or "").strip()
+        if printer_id == config.SIMULATE_ID:
+            return jsonify({"ready": True, "reason": "", "jobs": 0, "notes": "模拟打印机，不出纸",
+                            "printer_id": printer_id, "version": config.VERSION})
         # 状态查询本身失败（如本机没装 pywin32）也不能让页面崩，统一转成中文提示
         # version 与工作台同一个 app\VERSION，安装脚本据此确认两端是同一版本
         try:
@@ -251,6 +254,9 @@ def create_app():
         if not (1 <= copies <= config.MAX_COPIES):
             return jsonify({"error": "份数必须在 1 到 %d 之间" % config.MAX_COPIES}), 400
 
+        if printer_id == config.SIMULATE_ID:
+            return _simulate_print(rows, layout, template, style, prof, copies, operator, client_ip)
+
         # 打印前必须查打印机状态；查询本身失败（如本机没装 pywin32）也要给中文提示，
         # 不能让异常一路崩到 500 页面
         try:
@@ -315,6 +321,37 @@ def create_app():
             "queue_jobs": queue_jobs,
             "queue_backlog": queue_backlog,
             "printer_id": printer_id or None,
+            "layout": layout,
+            "template": template,
+            "media_count": len(images),
+        })
+
+    def _simulate_print(rows, layout, template, style, prof, copies, operator, client_ip):
+        """模拟打印：排版出图与真打印完全相同，但不发给打印机；图片（PNG base64）随结果返回。"""
+        today = date.today().strftime("%Y-%m-%d")
+        try:
+            rendered = _render_images(rows, today, layout, template, style, profile=prof)
+        except render.LabelTooLongError as exc:
+            return jsonify({"error": str(exc)}), 400
+        images = []
+        for image in rendered:
+            buf = io.BytesIO()
+            image.save(buf, format="PNG")
+            images.append(base64.b64encode(buf.getvalue()).decode("ascii"))
+        try:
+            batch_id = store.log(rows, copies, operator, client_ip, ok=True, err="模拟打印，未出纸")
+        except Exception:
+            batch_id = None
+        total = len(rows) * copies
+        return jsonify({
+            "batch_id": batch_id,
+            "sent": total,
+            "message": "模拟打印 %d 张，未出纸" % total,
+            "simulated": True,
+            "images": images,
+            "queue_jobs": 0,
+            "queue_backlog": False,
+            "printer_id": config.SIMULATE_ID,
             "layout": layout,
             "template": template,
             "media_count": len(images),

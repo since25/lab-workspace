@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errText } from "@/lib/client";
+import { SimulatedLabels } from "@/app/q/shared";
 import { ALIGNS, BUILTIN_STYLES, STYLE_LIMITS, type Align, type LabelStyle } from "@/lib/label-styles";
 import type { LabelTemplate } from "@/lib/label-templates";
 import type { TemplateKey } from "@/lib/label-sources";
@@ -815,17 +816,19 @@ function BlankCodes({ printers, printerId, onClose }: { printers: Printer[]; pri
   const [printer, setPrinter] = useState(printerId);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [images, setImages] = useState<string[]>();
   const [error, setError] = useState("");
   async function submit() {
     setBusy(true);
     setError("");
     setMsg("");
     try {
-      const r = await api<{ count: number }>("/api/v1/qr/blank", {
+      const r = await api<{ count: number; simulated?: boolean; images?: string[] }>("/api/v1/qr/blank", {
         method: "POST",
         body: JSON.stringify({ count: Number(count), preset_name: preset, printer_id: Number(printer) }),
       });
-      setMsg(`已发送 ${r.count} 张`);
+      setMsg(r.simulated ? `模拟打印 ${r.count} 张，未出纸` : `已发送 ${r.count} 张`);
+      setImages(r.images);
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -848,6 +851,7 @@ function BlankCodes({ printers, printerId, onClose }: { printers: Printer[]; pri
         </div>
         {error && <div className="error">{error}</div>}
         {msg && <p className="notice">{msg}</p>}
+        <SimulatedLabels images={images} />
         <div className="dialog-actions">
           <button onClick={onClose}>关闭</button>
           <button className="primary" disabled={busy || !printer || !(Number(count) >= 1)} onClick={submit}>{busy ? "打印中…" : `打印 ${count || 0} 张`}</button>

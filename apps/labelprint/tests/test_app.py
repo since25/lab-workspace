@@ -619,3 +619,23 @@ def test_postek_print_generates_epl_stream(client, monkeypatch):
     assert b"N\r\nq736\r\nQ236,24\r\n" in data
     assert b"GW0,0,92,236," in data
     assert b"P2\r\n" in data
+
+
+def test_simulate_printer_renders_without_touching_hardware(client, monkeypatch):
+    """模拟打印机：不查状态、不发打印机，排版出图与真打印相同，图片随结果返回，记一条历史。"""
+    def boom(*a, **k):
+        raise AssertionError("模拟打印不应碰打印机")
+
+    monkeypatch.setattr(app_module, "_printer_status", boom)
+    monkeypatch.setattr(app_module, "_send_raw", boom)
+    rows = [{"sample": "示例盒", "note": "-80 1号", "qr": "http://10.0.0.1:3000/q/ABCDEFG"}, {"sample": "示例细胞", "qr": "http://10.0.0.1:3000/q/BCDEFGH"},
+            {"sample": "S3", "qr": "http://10.0.0.1:3000/q/CDEFGHJ"}]
+    r = client.post("/api/print", json={"rows": rows, "layout": "two-up", "template": "qr-name", "printer_id": "simulate", "copies": 2})
+    assert r.status_code == 200
+    body = json.loads(r.data)
+    assert body["simulated"] is True and body["sent"] == 6 and body["media_count"] == 2
+    from PIL import Image
+    img = Image.open(io.BytesIO(base64.b64decode(body["images"][0])))
+    assert img.width > img.height
+    status = json.loads(client.get("/api/status?printer_id=simulate").data)
+    assert status["ready"] is True

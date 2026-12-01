@@ -23,10 +23,13 @@ export async function printQrLabels(user: SessionUser, printerId: unknown, label
   );
   try {
     const result = await callLabelPrint("/api/print", { rows, layout: "two-up", template: "qr-name", printer_id: printer.printer_key, copies, operator: user.display_name });
-    await query("UPDATE label_print_jobs SET status='sent', result=$2, updated_at=now() WHERE request_id=$1", [requestId, JSON.stringify(result)]);
+    const logged = { ...result };
+    delete logged.images; // 模拟打印的标签图片只给页面看，不写进打印记录
+    await query("UPDATE label_print_jobs SET status='sent', result=$2, updated_at=now() WHERE request_id=$1", [requestId, JSON.stringify(logged)]);
     await audit(user.id, "label_print.sent", "label_print_job", requestId,
       { printer: printer.name, row_count: rows.length, copies, source: `qr:${what}`, template: "qr-name", codes: [...new Set(labels.map((l) => l.code))] }, req);
-    return { printer: printer.name, count: rows.length, copies };
+    // 模拟打印机（printer_key = simulate）不出纸，把标签图片带回页面显示，供扫屏幕验收
+    return { printer: printer.name, count: rows.length, copies, ...(result.simulated ? { simulated: true, images: result.images } : {}) };
   } catch (e) {
     await query("UPDATE label_print_jobs SET status='failed', result=$2, updated_at=now() WHERE request_id=$1", [requestId, JSON.stringify({ error: e instanceof Error ? e.message : String(e) })]);
     throw e;

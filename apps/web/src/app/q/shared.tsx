@@ -39,6 +39,16 @@ export function PlaceBanner({ name, containerId, onDone, onSkip }: { name: strin
   );
 }
 
+// 模拟打印机出的标签图片（不出纸）：直接显示在屏幕上，可用手机扫上面的二维码
+export function SimulatedLabels({ images }: { images?: string[] }) {
+  if (!images?.length) return null;
+  return (
+    <div className="sim-labels">
+      {images.map((b64, i) => <img key={i} src={`data:image/png;base64,${b64}`} alt={`模拟标签 ${i + 1}`} />)}
+    </div>
+  );
+}
+
 type Printer = { id: number; name: string; is_default: boolean };
 const LAST_PRINTER = "qr-last-printer";
 
@@ -49,6 +59,7 @@ export function Reprint({ code, onClose }: { code: string; onClose: () => void }
   const [copies, setCopies] = useState(1);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [images, setImages] = useState<string[]>();
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -67,9 +78,10 @@ export function Reprint({ code, onClose }: { code: string; onClose: () => void }
     setBusy(true);
     setError("");
     try {
-      await api(`/api/v1/qr/${code}/print`, { method: "POST", body: JSON.stringify({ printer_id: Number(printer), copies }) });
+      const r = await api<{ simulated?: boolean; images?: string[] }>(`/api/v1/qr/${code}/print`, { method: "POST", body: JSON.stringify({ printer_id: Number(printer), copies }) });
       window.localStorage.setItem(LAST_PRINTER, printer);
-      setMsg(`已发送 ${copies} 张`);
+      setMsg(r.simulated ? `模拟打印 ${copies} 张，未出纸` : `已发送 ${copies} 张`);
+      setImages(r.images);
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -93,6 +105,7 @@ export function Reprint({ code, onClose }: { code: string; onClose: () => void }
       )}
       {error && <p className="error">{error}</p>}
       {msg && <p className="notice">{msg}</p>}
+      <SimulatedLabels images={images} />
       <div className="box-bar">
         <button onClick={onClose}>关闭</button>
         <button className="primary" onClick={print} disabled={busy || !printer}>{busy ? "发送中…" : "打印"}</button>

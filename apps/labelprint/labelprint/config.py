@@ -48,6 +48,11 @@ DEFAULT_PRINTERS = [
 ]
 
 
+# 模拟打印机（docs/lab-qr-codes.md 第 10 节验收用）：打印机标识填 simulate 即可，不需要改 LABELPRINT_PRINTERS_JSON。
+# 与真打印机走同一套排版出图，但不发给硬件，把标签图片原样返回给网页显示，可直接用手机扫屏幕上的二维码。
+SIMULATE_ID = "simulate"
+
+
 def configured_printers():
     raw = os.environ.get("LABELPRINT_PRINTERS_JSON", "")
     if not raw.strip():

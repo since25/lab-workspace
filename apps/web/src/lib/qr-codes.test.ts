@@ -12,7 +12,7 @@ const wrap = (x: { query: (s: string, p?: unknown[]) => Promise<{ rows: unknown[
     return { rows: r.rows as Record<string, unknown>[], rowCount: r.affectedRows || r.rows.length };
   },
 });
-const mocks = vi.hoisted(() => ({ user: vi.fn(), session: vi.fn() }));
+const mocks = vi.hoisted(() => ({ user: vi.fn(), session: vi.fn(), device: vi.fn(), verify: vi.fn() }));
 vi.mock("./db", () => ({
   query: async (s: string, p?: unknown[]) => (await pg.query(s, p)).rows,
   withTransaction: (fn: (c: unknown) => Promise<unknown>) => pg.transaction((tx) => fn(wrap(tx))),
@@ -23,6 +23,8 @@ vi.mock("./auth", async (importOriginal) => ({
   requireScanUser: mocks.user,
   requireUser: mocks.user,
   createSession: mocks.session,
+  issueDeviceToken: mocks.device,
+  verifyLogin: mocks.verify,
 }));
 
 import { normalizeCode, newCode, CODE_ALPHABET } from "./qr";
@@ -40,6 +42,8 @@ import { GET as boxScan } from "../app/api/v1/freezer/containers/[id]/scan/route
 import { POST as qrLoginCreate } from "../app/api/v1/auth/qr-login/route";
 import { GET as qrLoginInfo, POST as qrLoginAct } from "../app/api/v1/auth/qr-login/[code]/route";
 import { POST as qrLoginClaim } from "../app/api/v1/auth/qr-login/[code]/claim/route";
+import { POST as blankPrint } from "../app/api/v1/qr/blank/route";
+import { POST as login } from "../app/api/v1/auth/login/route";
 
 const base = { username: "", freezer_view_all: false, label_print_enabled: true, via: "session", device_id: null, password_at: null };
 const alice = { ...base, id: 1, display_name: "成员甲", role: "member" };
@@ -214,5 +218,41 @@ describe("电脑扫码登录", () => {
     expect((await qrLoginAct(post({ action: "approve" }), ctx(created.code))).status).toBe(428);
     expect((await qrLoginAct(post({ action: "reject" }), ctx(created.code))).status).toBe(200);
     expect((await json(await qrLoginClaim(post({ secret: created.secret }), ctx(created.code)))).body).toEqual({ status: "rejected" });
+  });
+});
+
+describe("印空白码（模拟打印机）", () => {
+  it("生成 N 张不同的空白码，用二维码模板送标签服务；模拟打印的图片返回页面但不写进打印记录", async () => {
+    vi.stubEnv("LAB_PUBLIC_URL", "http://10.0.0.1:3000");
+    await pg.query("INSERT INTO label_printers(id, printer_key, name, enabled) VALUES (9, 'simulate', '模拟打印机', true)");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ sent: 3, simulated: true, images: ["UE5H"] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const r = await json(await blankPrint(post({ count: 3, preset_name: "PBS", printer_id: 9 })));
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ simulated: true, images: ["UE5H"], count: 3 });
+      expect(new Set(r.body.codes).size).toBe(3);
+      const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(sent).toMatchObject({ template: "qr-name", printer_id: "simulate" });
+      expect(sent.rows[0]).toEqual({ sample: "PBS", note: r.body.codes[0], qr: `http://10.0.0.1:3000/q/${r.body.codes[0]}` });
+      const [job] = (await pg.query<{ result: Record<string, unknown> }>("SELECT result FROM label_print_jobs WHERE template = 'qr:blank'")).rows;
+      expect(job.result).not.toHaveProperty("images");
+      expect((await pg.query("SELECT count(*)::int AS n FROM qr_codes WHERE status = 'blank' AND preset_name = 'PBS'")).rows[0]).toEqual({ n: 3 });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("记住这台手机", () => {
+  it("勾选时只发设备凭证、不建完整会话（注销设备或改密码才能立即生效）；不勾选照常建会话", async () => {
+    mocks.verify.mockResolvedValue(alice);
+    expect((await login(post({ username: "example-a", password: "x", remember_device: true }))).status).toBe(200);
+    expect(mocks.device).toHaveBeenCalledTimes(1);
+    expect(mocks.session).not.toHaveBeenCalled();
+    expect((await login(post({ username: "example-a", password: "x" }))).status).toBe(200);
+    expect(mocks.session).toHaveBeenCalledWith(1);
+    expect(mocks.device).toHaveBeenCalledTimes(1);
   });
 });

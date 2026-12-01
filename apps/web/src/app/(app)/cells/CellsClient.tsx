@@ -5,6 +5,7 @@ import { api, download, errText } from "@/lib/client";
 import Combobox from "../Combobox";
 import ImportBox from "../ImportBox";
 import SuggestInput from "../SuggestInput";
+import { SimulatedLabels } from "@/app/q/shared";
 
 interface Cell {
   id: number;
@@ -408,6 +409,7 @@ function CellLabelDialog({ options, onClose, onDone }: { options: Options; onClo
   const [printers, setPrinters] = useState<Printer[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [images, setImages] = useState<string[]>();
   useEffect(() => {
     api<{ printers: Printer[] }>("/api/v1/label-print/printers").then(
       (r) => {
@@ -422,11 +424,15 @@ function CellLabelDialog({ options, onClose, onDone }: { options: Options; onClo
     setBusy(true);
     setError("");
     try {
-      await api("/api/v1/qr/cell-labels", {
+      const r = await api<{ simulated?: boolean; images?: string[] }>("/api/v1/qr/cell-labels", {
         method: "POST",
         body: JSON.stringify({ ...form, copies: Number(form.copies), printer_id: Number(form.printer_id) }),
       });
-      onDone();
+      // 模拟打印机：留在对话框里显示标签图片，关闭时再刷新列表
+      if (r.simulated) {
+        setImages(r.images);
+        setBusy(false);
+      } else onDone();
     } catch (e) {
       setError(errText(e));
       setBusy(false);
@@ -452,9 +458,10 @@ function CellLabelDialog({ options, onClose, onDone }: { options: Options; onClo
           </label>
         </div>
         {error && <div className="error">{error}</div>}
+        <SimulatedLabels images={images} />
         <div className="dialog-actions">
-          <button onClick={onClose}>取消</button>
-          <button className="primary" disabled={busy || !form.cell_name.trim() || !form.printer_id} onClick={submit}>
+          <button onClick={images ? onDone : onClose}>{images ? "完成" : "取消"}</button>
+          <button className="primary" disabled={busy || !!images || !form.cell_name.trim() || !form.printer_id} onClick={submit}>
             {busy ? "打印中…" : `打印 ${form.copies || 0} 张`}
           </button>
         </div>

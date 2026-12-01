@@ -9,10 +9,11 @@ export const POST = handle(async (req: Request) => {
   if (!username || !password) throw new HttpError(400, "请输入用户名和密码");
   try {
     const user = await verifyLogin(username, password);
-    await createSession(user.id);
-    // 手机勾选「记住这台手机」：另发设备凭证，以后扫码免登录（docs/lab-qr-codes.md 7.1）
+    // 扫码登录时勾选「记住这台手机」：只发设备凭证（只能扫码与登记，可单独注销），不建完整会话，
+    // 否则注销设备或改密码后这台手机仍有 7 天完整登录（docs/lab-qr-codes.md 7.1）
     const remember = body.remember_device === true;
     if (remember) await issueDeviceToken(user.id, req.headers.get("user-agent") ?? "");
+    else await createSession(user.id);
     await audit(user.id, "auth.login", "user", user.id, remember ? { remember_device: true } : {}, req);
     return ok({ user });
   } catch (e) {

@@ -47,7 +47,9 @@ export const POST = handle(async (req: Request) => {
       copies,
       operator: user.display_name,
     });
-    await query("UPDATE label_print_jobs SET status='sent', result=$2, updated_at=now() WHERE request_id=$1", [requestId, JSON.stringify(result)]);
+    const logged = { ...result };
+    delete logged.images; // 模拟打印的标签图片只给页面看，不写进打印记录
+    await query("UPDATE label_print_jobs SET status='sent', result=$2, updated_at=now() WHERE request_id=$1", [requestId, JSON.stringify(logged)]);
     await audit(user.id, "label_print.sent", "label_print_job", requestId, { printer: printer.name, row_count: rows.length, copies, source, template, template_id: resolved.templateId, fields, by_tube_count: body.by_tube_count === true, ...(resolved.style ? { style: resolved.style } : {}) }, req);
     return ok({ ...result, request_id: requestId, printer: printer.name, count: rows.length, copies, source, template, template_id: resolved.templateId });
   } catch (e) {

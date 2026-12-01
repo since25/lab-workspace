@@ -4,7 +4,7 @@
 
 ## 认证
 
-- `POST /auth/login`：用户名/密码登录（连续失败 5 次锁定 15 分钟）；带 `remember_device: true` 时另发手机设备凭证（cookie `lab_device`，最后一次使用起 180 天有效），见 `lab-qr-codes.md` 7.1
+- `POST /auth/login`：用户名/密码登录（连续失败 5 次锁定 15 分钟）；带 `remember_device: true` 时**只**发手机设备凭证（cookie `lab_device`，最后一次使用起 180 天有效，只能扫码与登记），不建完整会话；登录页只在从扫码页跳来时提供该选项。见 `lab-qr-codes.md` 7.1
 - `POST /auth/logout`：注销；这台设备记住过手机的，一并注销其设备凭证
 - `GET /auth/devices`、`DELETE /auth/devices/:id`：我的设备（需正常登录）；改密码、管理员重置密码或停用账号时全部设备凭证失效；管理员 `PATCH /admin/users/:id {revoke_devices: true}` 注销某人全部设备
 - 电脑扫码登录（`lab-qr-codes.md` 7.2）：`POST /auth/qr-login`（未登录可调，返回 `{code, secret, url, expires_at}`，2 分钟有效）→ 手机 `GET /auth/qr-login/:code` 看电脑信息、`POST /auth/qr-login/:code {action: "approve"|"reject", password?}`（设备凭证超过 30 天没输密码时需 `password`，否则 `428`）→ 电脑 `POST /auth/qr-login/:code/claim {secret}` 领取会话（一次性，返回 `{status}`：`waiting`/`ok`/`rejected`/`expired`/`used`）
