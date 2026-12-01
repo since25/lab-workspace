@@ -23,7 +23,7 @@
 
 - `lab.env` 新增两项，`install.ps1` 只在缺少时补上、已有值不改：`LAB_PUBLIC_URL`（盒子二维码里的网址，安装时自动取本机 `10.129.*` 地址，形如 `http://<内网地址>:3000`；取不到会提示手动补，没配置时打印盒子标签会报错提示）、`OCR_ENABLED=true`（改成 `false` 并重启网页服务即隐藏「拍照识别」）。
 - 识别服务只监听 `127.0.0.1:8002`，网页服务代理调用（`OCR_URL` 默认即此地址）；照片只在内存中转发，不落盘、不入库。依赖（rapidocr + onnxruntime + OpenCV，自带 PP-OCR 中英文模型，离线可用）打成 `runtime\ocr-packages-*.zip`，约 110 MB，装开后约 300 MB。
-- 安装日志末尾多一行「识别服务已启动（版本 xxx，识别库就绪）」。若显示「识别库无法加载」，多半是该机缺 Microsoft Visual C++ 运行库（onnxruntime 需要），其他功能不受影响。
+- 安装日志末尾多一行「识别服务已启动（版本 xxx，识别库就绪）」。若显示「识别库无法加载」，是该机 Microsoft Visual C++ 运行库太旧或缺失（onnxruntime 1.32 需要 VS2022 版 `msvcp140.dll` 与 `msvcp140_1.dll`），其他功能不受影响。windows-wg 原有的是 VS2015 版，2026-12-01 已装微软 VC++ 2015–2022 x64 运行库 14.44（安装包留在 `incoming\runtime\vcredist\vc_redist.x64.exe`，`/install /quiet /norestart`）；换机器重装时需先装它，装完重启识别服务（计划任务 `LabWorkspace-OCR`）。
 
 标签服务可通过 `lab.env` 的 `LABELPRINT_PRINTERS_JSON` 配置多台 Windows 打印队列，例如 `[{"id":"brady-a","name":"Brady A","printer_name":"Brady A"}]`。工作台管理员页面维护同名 `printer_key`，停用设备后工作台不会再允许提交。
 
