@@ -927,7 +927,7 @@ function RackDialog({ freezerId, rack, onClose, onSaved }: {
 
 function Dialog({ title, onClose, wide, children }: { title: string; onClose: () => void; wide?: boolean; children: React.ReactNode }) {
   return (
-    <div className="dialog-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog" style={wide ? { maxWidth: 900 } : undefined}>
         <h2 style={{ marginTop: 0 }}>{title}</h2>
         {children}

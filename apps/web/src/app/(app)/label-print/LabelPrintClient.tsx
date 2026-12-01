@@ -836,7 +836,7 @@ function BlankCodes({ printers, printerId, onClose }: { printers: Printer[]; pri
     }
   }
   return (
-    <div className="dialog-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog">
         <h2 style={{ marginTop: 0 }}>印空白码</h2>
         <div className="form-grid">

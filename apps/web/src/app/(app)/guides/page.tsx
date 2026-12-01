@@ -108,7 +108,7 @@ function GuideDialog({ guide, onClose, onSaved }: { guide: Guide | null; onClose
 
   const bases = [{ value: "", label: "未填" }, "A", "C", "G", "T"];
   return (
-    <div className="dialog-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog">
         <h2 style={{ marginTop: 0 }}>{guide ? "编辑 Guide" : "新增 Guide"}</h2>
         <div className="form-grid">

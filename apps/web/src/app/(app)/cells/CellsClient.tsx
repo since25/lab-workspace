@@ -320,7 +320,7 @@ function CellDialog({ cell, isAdmin, options, onClose, onSaved }: { cell: Cell |
   );
 
   return (
-    <div className="dialog-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog">
         <h2 style={{ marginTop: 0 }}>{cell ? "编辑记录" : "新增记录"}</h2>
         {cell?.needs_review && (
@@ -439,7 +439,7 @@ function CellLabelDialog({ options, onClose, onDone }: { options: Options; onClo
     }
   }
   return (
-    <div className="dialog-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog">
         <h2 style={{ marginTop: 0 }}>新建冻存标签</h2>
         <div className="form-grid">

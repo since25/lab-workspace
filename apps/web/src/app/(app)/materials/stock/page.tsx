@@ -391,7 +391,7 @@ export default function ConsumableStockPage() {
       </div>
 
       {dialog && (
-        <div className="dialog-backdrop" onClick={(e) => e.target === e.currentTarget && setDialog(null)}>
+        <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setDialog(null)}>
           <div className="dialog">
             <h2 style={{ marginTop: 0 }}>
               {dialog.kind === "create" ? "新增槽位" : dialog.kind === "check" ? `核对库存：${dialog.item.item_name}` : `编辑槽位：${dialog.item.item_name}`}
@@ -459,7 +459,7 @@ export default function ConsumableStockPage() {
       )}
 
       {history && (
-        <div className="dialog-backdrop" onClick={(e) => e.target === e.currentTarget && setHistory(null)}>
+        <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setHistory(null)}>
           <div className="dialog">
             <h2 style={{ marginTop: 0 }}>核对历史：{history.item.item_name}</h2>
             <p className="muted">最近 20 次盘点与入库。数量变化和备注保留在库存台账中，采购记录不受影响。</p>
