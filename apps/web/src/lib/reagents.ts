@@ -153,7 +153,7 @@ export async function loadProduct(id: number) {
 }
 
 export const ITEM_SQL = `SELECT i.id, i.product_id, i.received_at, i.expires_on::text AS expires_on, i.opened_on::text AS opened_on,
-       i.location, i.status, i.container_id, i.material_id, u.display_name AS operator,
+       i.location, i.status, i.container_id, i.material_id, i.operator_id, u.display_name AS operator,
        ct.name AS box_name, f.name AS freezer_name,
        (SELECT q.code FROM qr_codes q WHERE q.target_kind = 'reagent_item' AND q.target_id = i.id AND q.status = 'bound' AND q.component_id IS NULL
          ORDER BY q.created_at LIMIT 1) AS code

@@ -56,7 +56,7 @@ const product = { id: 1, name: '示例试剂盒', kind: 'commercial', brand: '�
 const components = [{ id: 1, code: 'TR053A', name: '缓冲液', storage: '4℃' }, { id: 2, code: 'X-9917', name: '酶', storage: '-20℃' }];
 const attachments = [{ id: 1, filename: '说明书.pdf', mime: 'application/pdf', size: 820000, created_at: '2026-12-01T02:00:00Z', uploaded_by: 1, uploader: '示例成员' },
   { id: 2, filename: '质检报告.docx', mime: 'application/msword', size: 52000, created_at: '2026-12-01T02:05:00Z', uploaded_by: 1, uploader: '示例成员' }];
-const item = { id: 5, received_at: '2026-12-01T02:10:00Z', expires_on: '2027-06-30', opened_on: null, location: '', status: 'unopened', operator: '示例成员',
+const item = { id: 5, received_at: '2026-12-01T02:10:00Z', expires_on: '2027-06-30', opened_on: null, location: '', status: 'unopened', operator: '示例成员', operator_id: 1,
   box_name: '示例盒 A', freezer_name: '-20 2号', code: 'RGITEMA', material_id: 2, place: '-20 2号 · 盒子「示例盒 A」' };
 const codes = {
   BKAAAA2: () => ({ status: 'blank', kind: null, preset_name: '' }),

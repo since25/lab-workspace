@@ -11,7 +11,7 @@ type Product = ProductDraft & { id: number; created_by: number | null; creator: 
 type Attachment = { id: number; filename: string; mime: string; size: number; created_at: string; uploaded_by: number | null; uploader: string | null };
 type Item = {
   id: number; received_at: string; expires_on: string | null; opened_on: string | null; location: string; status: string;
-  operator: string | null; box_name: string | null; freezer_name: string | null; code: string | null; material_id: number | null;
+  operator: string | null; operator_id: number | null; box_name: string | null; freezer_name: string | null; code: string | null; material_id: number | null;
 };
 type Detail = { product: Product; components: (Component & { id: number })[]; attachments: Attachment[]; items: Item[]; can_manage: boolean };
 type Printer = { id: number; name: string; is_default: boolean };
@@ -141,6 +141,9 @@ export default function ReagentPage() {
                     {i.status !== "used_up" && <button className="link" onClick={() => setStatus(i, "used_up")}>用完</button>}
                     {i.status === "used_up" && <button className="link" onClick={() => setStatus(i, "in_use")}>撤销用完</button>}
                     <button className="link" onClick={() => setPrinting(i)}>打印码</button>
+                    {(me?.role === "admin" || me?.id === i.operator_id) && (
+                      <button className="link" onClick={() => window.confirm("删除这条录错的实物？正常用完请点「用完」。") && act(() => api(`/api/v1/reagents/items/${i.id}`, { method: "DELETE" }))}>删除</button>
+                    )}
                   </td>
                 </tr>
               ))}
