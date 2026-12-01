@@ -98,6 +98,10 @@
 
 **回滚**：恢复上一份 `app.zip` 与同版本 `deploy\` 后重跑 `install.ps1`，网页与标签服务一起回到旧版；历史库不受影响。若要回到并入之前（TASK-94 之前）的版本：先 `schtasks /End /TN LabWorkspace-LabelPrint` 并 `schtasks /Delete /TN LabWorkspace-LabelPrint /F`，再用 `C:\labelprint` 下保留的旧代码执行 `powershell -ExecutionPolicy Bypass -File C:\labelprint\deploy\install.ps1` 单独恢复旧服务（它使用系统 Python 与原 `data\`）。
 
+## 试剂标签
+
+试剂标签不经「标签打印」页，在「试剂档案」品种页入库 / 配制时选打印机即打印每盒一张码，或在实物行点「打印码」补打实物码与组分管码（组分管码大字为组分编号、小字为品种名）。同样用「二维码 + 文字」模板，手机扫码页可「重打标签」。
+
 ## 模拟打印机（不出纸）
 
 标签服务内置打印机标识 `simulate`：不需要改 `LABELPRINT_PRINTERS_JSON`，管理员在「管理 → 打印机」新增一台标识为 `simulate` 的打印机即可。选它打印时不查打印机状态、不发硬件，排版出图与真打印完全相同，标签图片（PNG）随结果返回并显示在页面上（印空白码、新建冻存标签、手机重打），可直接用手机扫屏幕上的二维码；打印历史照常记一条。图片不写进 `label_print_jobs.result`。用于没有标签机时的验收（`lab-qr-codes-acceptance.md`），不要设为默认打印机。

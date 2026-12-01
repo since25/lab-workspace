@@ -23,6 +23,7 @@ const GROUPS: NavGroup[] = [
     items: [
       { href: "/materials", label: "部门物料" },
       { href: "/materials/stock", label: "常用耗材" },
+      { href: "/reagents", label: "试剂档案" },
       { href: "/assets", label: "固定资产" },
     ],
   },

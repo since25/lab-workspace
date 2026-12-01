@@ -2,6 +2,7 @@ import { requireScanUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { HttpError, handle, ok } from "@/lib/http";
 import { CELL_VIEW_SQL, canSeeSample, canVoid, cellTakes, getCode, loadBox, loadSample, locationText } from "@/lib/qr-targets";
+import { ITEM_SQL, itemPlace } from "@/lib/reagents";
 
 // 扫码后的页面数据：按码状态与对象类型返回（docs/lab-qr-codes.md 3.1、3.2）
 export const GET = handle(async (_req: Request, ctx: RouteContext<"/api/v1/qr/[code]">) => {
@@ -35,6 +36,18 @@ export const GET = handle(async (_req: Request, ctx: RouteContext<"/api/v1/qr/[c
       },
       mine,
     });
+  }
+
+  if (row.target_kind === "reagent_item") {
+    // 试剂：任何登录成员可看可登记（docs/lab-qr-codes.md 第 8 节）；组分管码另带 component_id，页面定位到该组分
+    const [item] = await query<Record<string, unknown> & { product_id: number }>(ITEM_SQL + " WHERE i.id = $1", [row.target_id]);
+    if (!item) throw new HttpError(404, "试剂已不在系统里");
+    const [[product], components, attachments] = await Promise.all([
+      query("SELECT id, name, kind, brand, catalog_no, spec, storage, remarks FROM reagent_products WHERE id = $1", [item.product_id]),
+      query("SELECT id, code, name, storage FROM reagent_components WHERE product_id = $1 ORDER BY sort, id", [item.product_id]),
+      query("SELECT id, filename, mime, size FROM reagent_attachments WHERE product_id = $1 AND deleted_at IS NULL ORDER BY created_at", [item.product_id]),
+    ]);
+    return ok({ ...base, ...extra, item: { ...item, place: itemPlace(item) }, product, components, attachments, component_id: row.component_id ?? null });
   }
 
   const [cell] = await query(CELL_VIEW_SQL, [row.target_id]);

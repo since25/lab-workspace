@@ -4,8 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errText } from "@/lib/client";
 import BoxClient from "@/app/f/b/[id]/BoxClient";
 import { PhotoBox, Reprint } from "../shared";
+import { EMPTY_PRODUCT, KIND_LABEL, STATUS_LABEL, fmtSize, fmtTime, usePurchases, type ProductDraft } from "@/app/(app)/reagents/shared";
 
-// 统一二维码页（docs/lab-qr-codes.md 3–4 节）：空白 → 绑定；盒子 → 盒子页；样品 / 细胞 → 详情与操作
+// 统一二维码页（docs/lab-qr-codes.md 3–5 节）：空白 → 绑定；盒子 → 盒子页；样品 / 细胞 / 试剂 → 详情与操作
 
 type Cell = {
   id: number; cell_name: string; passage: string; source: string; density: string; viability: string | null;
@@ -16,17 +17,26 @@ type Sample = {
   id: number; name: string; project_no: string; sample_type: string; remarks: string; stored_on: string;
   status: string; owner_name: string; location: string; box_name: string;
 };
+type ReagentItem = {
+  id: number; received_at: string; expires_on: string | null; opened_on: string | null; status: string; operator: string | null; place: string;
+};
 type View = {
-  code: string; status: "blank" | "bound" | "void"; kind: "freezer_box" | "freezer_sample" | "cell_batch" | null;
+  code: string; status: "blank" | "bound" | "void"; kind: "freezer_box" | "freezer_sample" | "cell_batch" | "reagent_item" | null;
   preset_name: string; can_print: boolean; can_void?: boolean;
   box_id?: number;
   limited?: boolean; sample?: Sample; mine?: boolean;
   cell?: Cell; takes?: { actor: string; count: number; created_at: string }[];
+  item?: ReagentItem; product?: { id: number; name: string; kind: string; brand: string; catalog_no: string; spec: string; storage: string; remarks: string };
+  components?: { id: number; code: string; name: string; storage: string }[];
+  attachments?: { id: number; filename: string; mime: string; size: number }[];
+  component_id?: number | null;
 };
 
 export default function QrClient({ code }: { code: string }) {
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
+  // 刚绑定为样品或试剂时，系统已记为待放入：页面直接提示去扫盒子码
+  const [justBound, setJustBound] = useState(false);
   const load = useCallback(
     () => api<View>(`/api/v1/qr/${encodeURIComponent(code)}`).then((v) => { setView(v); setError(""); }, (e) => setError(errText(e))),
     [code]
@@ -40,8 +50,9 @@ export default function QrClient({ code }: { code: string }) {
   return (
     <div className="box-page">
       {view.status === "void" && <Head title="这张码已作废" sub={view.code} />}
-      {view.status === "blank" && <Bind view={view} onBound={load} />}
-      {view.kind === "freezer_sample" && view.status === "bound" && <SampleView view={view} reload={load} />}
+      {view.status === "blank" && <Bind view={view} onBound={() => { setJustBound(true); load(); }} />}
+      {view.kind === "freezer_sample" && view.status === "bound" && <SampleView view={view} reload={load} carryHint={justBound} />}
+      {view.kind === "reagent_item" && view.status === "bound" && <ReagentView view={view} reload={load} carryHint={justBound} />}
       {view.kind === "cell_batch" && view.status === "bound" && <CellView view={view} reload={load} />}
     </div>
   );
@@ -82,7 +93,7 @@ function More({ code, canVoid, onVoided, children }: { code: string; canVoid?: b
 }
 
 // ---- 空白码绑定 ----
-type Pick = "box" | "sample" | "cell-new" | "cell-old" | null;
+type Pick = "box" | "sample" | "cell-new" | "cell-old" | "reagent" | null;
 
 function Bind({ view, onBound }: { view: View; onBound: () => void }) {
   const [pick, setPick] = useState<Pick>(null);
@@ -108,8 +119,10 @@ function Bind({ view, onBound }: { view: View; onBound: () => void }) {
           <button onClick={() => setPick("sample")}>🧪 绑定为冰箱样品</button>
           <button onClick={() => setPick("cell-new")}>❄️ 新建细胞冻存</button>
           <button onClick={() => setPick("cell-old")}>🔗 关联已有细胞冻存</button>
+          <button onClick={() => setPick("reagent")}>🧴 登记为试剂（一瓶）</button>
         </div>
       )}
+      {pick === "reagent" && <ReagentBind preset={view.preset_name} onSubmit={(body) => bind({ kind: "reagent_item", ...body })} onCancel={() => setPick(null)} />}
       {pick === "box" && <BoxPicker onPick={(id) => bind({ kind: "freezer_box", target_id: id })} onCancel={() => setPick(null)} />}
       {pick === "sample" && <Search kind="freezer_sample" onPick={(id) => bind({ kind: "freezer_sample", target_id: id })} onCancel={() => setPick(null)} />}
       {pick === "cell-old" && <Search kind="cell_batch" onPick={(id) => bind({ kind: "cell_batch", target_id: id })} onCancel={() => setPick(null)} />}
@@ -183,10 +196,10 @@ function Search({ kind, onPick, onCancel }: { kind: "freezer_sample" | "cell_bat
 }
 
 // ---- 冰箱样品（一管）----
-function SampleView({ view, reload }: { view: View; reload: () => void }) {
+function SampleView({ view, reload, carryHint }: { view: View; reload: () => void; carryHint?: boolean }) {
   const s = view.sample!;
   const [confirm, setConfirm] = useState(false);
-  const [carrying, setCarrying] = useState(false);
+  const [carrying, setCarrying] = useState(!!carryHint);
   const [reprint, setReprint] = useState(false);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
@@ -369,5 +382,171 @@ function CellForm({ initial, requirePlace, submitText, onSubmit, onCancel }: {
         <button className="primary" disabled={busy}>{submitText}</button>
       </div>
     </form>
+  );
+}
+
+// ---- 试剂（一瓶一码，docs/lab-qr-codes.md 4.3、5）----
+type ProductHit = { id: number; name: string; brand: string; catalog_no: string; in_stock: number };
+type ReagentPick = { product_id: number; name: string } | { product: ProductDraft; material_id?: number } | null;
+
+// 登记为试剂：先选品种（已有品种 → 采购记录 → 新建），再填时间（不填按服务器当前时间）与有效期
+function ReagentBind({ preset, onSubmit, onCancel }: { preset: string; onSubmit: (body: Record<string, unknown>) => void; onCancel: () => void }) {
+  const [q, setQ] = useState(preset);
+  const [products, setProducts] = useState<ProductHit[]>([]);
+  const [pick, setPick] = useState<ReagentPick>(null);
+  const [newKind, setNewKind] = useState("homemade");
+  const [at, setAt] = useState("");
+  const [expires, setExpires] = useState("");
+  const purchases = usePurchases(q, !pick);
+  useEffect(() => {
+    if (pick) return;
+    const t = setTimeout(() => {
+      api<{ products: ProductHit[] }>(`/api/v1/reagents?q=${encodeURIComponent(q)}`).then((r) => setProducts(r.products.slice(0, 15)), () => setProducts([]));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [q, pick]);
+
+  if (!pick) {
+    return (
+      <>
+        <input className="box-search" type="search" placeholder="试剂名称 / 货号" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
+        <ul className="box-list">
+          {products.map((p) => (
+            <li key={`p${p.id}`} onClick={() => setPick({ product_id: p.id, name: p.name })}>
+              <div><div className="box-name">{p.name}</div><div className="muted box-sub">{[p.brand, p.catalog_no, p.in_stock ? `在库 ${p.in_stock}` : ""].filter(Boolean).join(" · ")}</div></div>
+            </li>
+          ))}
+          {purchases.map((m) => (
+            <li key={`m${m.id}`} onClick={() => setPick({ product: { ...EMPTY_PRODUCT, kind: "commercial", name: m.item_name, brand: m.brand, spec: m.spec_model }, material_id: m.id })}>
+              <div><div className="box-name">{m.item_name}</div><div className="muted box-sub">采购 · {[m.brand, m.spec_model, m.requester, m.date].filter(Boolean).join(" · ")}</div></div>
+            </li>
+          ))}
+          {q.trim() && (
+            <li onClick={() => setPick({ product: { ...EMPTY_PRODUCT, kind: newKind, name: q.trim() } })}>
+              <div>
+                <div className="box-name">＋ 新建「{q.trim()}」</div>
+                <div className="muted box-sub" onClick={(e) => e.stopPropagation()}>
+                  <select value={newKind} onChange={(e) => setNewKind(e.target.value)} aria-label="类型">
+                    {Object.entries(KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                  </select>
+                </div>
+              </div>
+            </li>
+          )}
+        </ul>
+        <div className="box-bar"><button onClick={onCancel}>返回</button></div>
+      </>
+    );
+  }
+  const name = "product_id" in pick ? pick.name : pick.product.name;
+  return (
+    <form
+      className="box-entry"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit({
+          ...("product_id" in pick ? { product_id: pick.product_id } : { product: pick.product, material_id: pick.material_id }),
+          received_at: at ? new Date(at).toISOString() : "", expires_on: expires,
+        });
+      }}
+    >
+      <Head title={name} sub={"product" in pick ? `新建品种 · ${KIND_LABEL[pick.product.kind]}` : undefined} />
+      <label className="field">入库 / 配制时间<input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} /></label>
+      <label className="field">有效期<input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} /></label>
+      <div className="box-bar">
+        <button type="button" onClick={() => setPick(null)}>返回</button>
+        <button className="primary">保存</button>
+      </div>
+    </form>
+  );
+}
+
+function ReagentView({ view, reload, carryHint }: { view: View; reload: () => void; carryHint?: boolean }) {
+  const i = view.item!;
+  const p = view.product!;
+  const [carrying, setCarrying] = useState(!!carryHint);
+  const [reprint, setReprint] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [error, setError] = useState("");
+  const comp = view.components?.find((c) => c.id === view.component_id);
+
+  async function setStatus(status: string) {
+    setError("");
+    try {
+      await api(`/api/v1/reagents/items/${i.id}`, { method: "PATCH", body: JSON.stringify({ status, via: "qr" }) });
+      setMsg(status === "used_up" ? "已标记用完" : status === "in_use" ? "已标记在用" : "");
+      reload();
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+  async function carry() {
+    try {
+      await api(`/api/v1/qr/${view.code}/carry`, { method: "POST" });
+      setCarrying(true);
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  return (
+    <>
+      <Head
+        title={comp ? comp.code || comp.name : p.name}
+        sub={comp ? `${p.name}${comp.code && comp.name ? ` · ${comp.name}` : ""}` : [p.brand, p.catalog_no && `货号 ${p.catalog_no}`, p.spec].filter(Boolean).join(" · ")}
+        tag={<span className={i.status === "used_up" ? "muted" : "box-owner"}>{STATUS_LABEL[i.status]}</span>}
+      />
+      {msg && <p className="notice">{msg}</p>}
+      {error && <p className="error">{error}</p>}
+      {carrying && i.status !== "used_up" && (
+        <div className="place-banner">
+          <span>去扫要放进的盒子（10 分钟内）</span>
+          <PhotoBox onPlaced={(t) => { setCarrying(false); setMsg(t); reload(); }} />
+        </div>
+      )}
+      <Kv
+        rows={[
+          [p.kind === "homemade" ? "配制" : "入库", `${fmtTime(i.received_at)}${i.operator ? ` · ${i.operator}` : ""}`],
+          ["有效期", i.expires_on], ["开封", i.opened_on], ["位置", i.place], ["存放", comp?.storage || p.storage], ["备注", p.remarks],
+        ]}
+      />
+      {!!view.components?.length && (
+        <>
+          <h3>组分</h3>
+          <ul className="kv">
+            {view.components.map((c) => (
+              <li key={c.id} style={c.id === view.component_id ? { background: "var(--primary-soft)" } : undefined}>
+                <span>{c.code || c.name}</span><span>{[c.code ? c.name : "", c.storage].filter(Boolean).join(" · ")}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {!!view.attachments?.length && (
+        <>
+          <h3>附件</h3>
+          <ul className="kv">
+            {view.attachments.map((a) => (
+              <li key={a.id}><a href={`/api/v1/reagents/attachments/${a.id}`} target="_blank" rel="noreferrer">📄 {a.filename}</a><span>{fmtSize(a.size)}</span></li>
+            ))}
+          </ul>
+        </>
+      )}
+      {reprint ? (
+        <Reprint code={view.code} onClose={() => setReprint(false)} />
+      ) : (
+        <More code={view.code} canVoid={view.can_void} onVoided={reload}>
+          {view.can_print && <button className="link" onClick={() => setReprint(true)}>重打标签</button>}
+          {i.status === "used_up" && <button className="link" onClick={() => setStatus("in_use")}>撤销用完</button>}
+        </More>
+      )}
+      {!reprint && i.status !== "used_up" && (
+        <div className="box-bar">
+          {i.status === "unopened" && <button onClick={() => setStatus("in_use")}>开封</button>}
+          <button className="danger" onClick={() => window.confirm("标记这瓶已用完？") && setStatus("used_up")}>用完</button>
+          {!carrying && <button className="primary" onClick={carry}>放到盒子</button>}
+        </div>
+      )}
+    </>
   );
 }

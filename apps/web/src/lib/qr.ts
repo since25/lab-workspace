@@ -8,8 +8,8 @@ export const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 export const CODE_LEN = 7;
 const CODE_RE = /^[2-9A-HJKMNP-Z]{7}$/;
 
-export type QrKind = "freezer_box" | "freezer_sample" | "cell_batch";
-export const QR_KINDS: QrKind[] = ["freezer_box", "freezer_sample", "cell_batch"];
+export type QrKind = "freezer_box" | "freezer_sample" | "cell_batch" | "reagent_item";
+export const QR_KINDS: QrKind[] = ["freezer_box", "freezer_sample", "cell_batch", "reagent_item"];
 
 export function newCode(): string {
   let s = "";
@@ -36,14 +36,14 @@ type Db = Pick<PoolClient, "query">;
 
 // 新建一张码；极少数撞码时重试
 export async function insertCode(
-  c: Db, fields: { status: "blank" | "bound"; kind?: QrKind; target_id?: number; preset_name?: string; user_id: number }
+  c: Db, fields: { status: "blank" | "bound"; kind?: QrKind; target_id?: number; component_id?: number | null; preset_name?: string; user_id: number }
 ): Promise<string> {
   for (let i = 0; i < 5; i++) {
     const code = newCode();
     const r = await c.query(
-      `INSERT INTO qr_codes(code, status, target_kind, target_id, preset_name, created_by, bound_by, bound_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (code) DO NOTHING RETURNING code`,
-      [code, fields.status, fields.kind ?? null, fields.target_id ?? null, fields.preset_name ?? "", fields.user_id,
+      `INSERT INTO qr_codes(code, status, target_kind, target_id, component_id, preset_name, created_by, bound_by, bound_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (code) DO NOTHING RETURNING code`,
+      [code, fields.status, fields.kind ?? null, fields.target_id ?? null, fields.component_id ?? null, fields.preset_name ?? "", fields.user_id,
         fields.status === "bound" ? fields.user_id : null, fields.status === "bound" ? new Date() : null]
     );
     if (r.rowCount) return code;
@@ -51,13 +51,15 @@ export async function insertCode(
   throw new HttpError(500, "生成二维码失败，请重试");
 }
 
-// 对象的二维码：已有就用最早那张（重打用同一张码），没有就新建一张
-export async function ensureCode(c: Db, kind: QrKind, targetId: number, userId: number): Promise<string> {
+// 对象的二维码：已有就用最早那张（重打用同一张码），没有就新建一张。
+// componentId：试剂组分管码（某实物 + 某组分），与实物本身的码分开
+export async function ensureCode(c: Db, kind: QrKind, targetId: number, userId: number, componentId: number | null = null): Promise<string> {
   const r = await c.query<{ code: string }>(
-    "SELECT code FROM qr_codes WHERE target_kind = $1 AND target_id = $2 AND status = 'bound' ORDER BY created_at, code LIMIT 1",
-    [kind, targetId]
+    `SELECT code FROM qr_codes WHERE target_kind = $1 AND target_id = $2 AND status = 'bound'
+        AND component_id IS NOT DISTINCT FROM $3::int ORDER BY created_at, code LIMIT 1`,
+    [kind, targetId, componentId]
   );
-  return r.rows[0]?.code ?? insertCode(c, { status: "bound", kind, target_id: targetId, user_id: userId });
+  return r.rows[0]?.code ?? insertCode(c, { status: "bound", kind, target_id: targetId, component_id: componentId, user_id: userId });
 }
 
 // 批量取对象的二维码（标签打印用）：id → 码

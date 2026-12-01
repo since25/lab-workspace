@@ -13,7 +13,8 @@
 | 配置 | `C:\lab-workspace\config\lab.env`（仅 SYSTEM 与管理员可读） | — | — |
 | 分析临时文件 | `E:\lab-workspace\jobs`，24 小时后自动删除 | — | — |
 | 日志 | `E:\lab-workspace\logs\web.log`、`r-engine.log`、`labelprint.log`、`ocr.log`、`backup.log`；数据库日志在 `pgdata\log` | — | — |
-| 备份 | `E:\lab-workspace\backups`，每天 02:30，保留 30 天 | 计划任务 `LabWorkspace-Backup` | — |
+| 上传文件 | `E:\lab-workspace\files`（试剂附件；`lab.env` 的 `LAB_FILES_DIR`，安装脚本缺项时自动补） | — | — |
+| 备份 | `E:\lab-workspace\backups`，每天 02:30，数据库保留 30 天；上传文件目录镜像到 `backups\files` | 计划任务 `LabWorkspace-Backup` | — |
 
 防火墙规则 `LabWorkspace-Web-In-TCP-3000` 只放行单位内网 `10.129.0.0/16` 与 WireGuard 内网 `192.168.7.0/24`。如同事电脑不在这两个网段，需要在该规则里补充来源。
 
@@ -73,7 +74,8 @@ bash infra/windows/build-bundle.sh
 
 ## 6. 备份与恢复
 
-- 手动备份：`powershell -File C:\lab-workspace\deploy\backup.ps1`。
+- 手动备份：`powershell -ExecutionPolicy Bypass -File C:\lab-workspace\deploy\backup.ps1`。同时把 `E:\lab-workspace\files` 镜像到 `backups\files`（robocopy /MIR，镜像失败写 backup.log）。
+- 恢复上传文件：把 `backups\files` 拷回 `E:\lab-workspace\files`；文件按内容摘要命名，与数据库附件记录对应。
 - 恢复（会覆盖当前数据，先停网页服务）：
   ```powershell
   $env:PGPASSWORD = '<lab.env 中 DATABASE_URL 的密码>'

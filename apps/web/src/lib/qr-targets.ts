@@ -14,14 +14,14 @@ const db: Db = { query: (text: string, params?: unknown[]) => query(text, params
 
 export type CodeRow = {
   code: string; status: "blank" | "bound" | "void"; target_kind: QrKind | null; target_id: number | null;
-  preset_name: string; bound_by: number | null;
+  preset_name: string; bound_by: number | null; component_id?: number | null;
 };
 
 export async function getCode(raw: string, c: Db = db, lock = false): Promise<CodeRow> {
   const code = normalizeCode(raw);
   if (!code) throw new HttpError(404, "这不是本系统的二维码");
   const r = await c.query<CodeRow>(
-    `SELECT code, status, target_kind, target_id, preset_name, bound_by FROM qr_codes WHERE code = $1${lock ? " FOR UPDATE" : ""}`,
+    `SELECT code, status, target_kind, target_id, preset_name, bound_by, component_id FROM qr_codes WHERE code = $1${lock ? " FOR UPDATE" : ""}`,
     [code]
   );
   if (!r.rows[0]) throw new HttpError(404, "这不是本系统的二维码");
@@ -136,6 +136,20 @@ export async function labelTextFor(row: CodeRow, c: Db = db): Promise<{ sample: 
     const r = await loadSample(row.target_id!, c);
     if (!r) throw new HttpError(404, "样品已不在系统里");
     return { sample: r.sample.name, note: [r.sample.stored_on, r.container?.name].filter(Boolean).join(" · ") };
+  }
+  if (row.target_kind === "reagent_item") {
+    const r = (await c.query(
+      `SELECT p.name, to_char(i.received_at, 'YYYY-MM-DD') AS received, i.expires_on::text AS expires_on,
+              rc.code AS comp_code, rc.name AS comp_name
+         FROM reagent_items i JOIN reagent_products p ON p.id = i.product_id
+         LEFT JOIN reagent_components rc ON rc.id = $2 AND rc.product_id = p.id
+        WHERE i.id = $1`,
+      [row.target_id, row.component_id ?? null]
+    )).rows[0] as Record<string, string | null> | undefined;
+    if (!r) throw new HttpError(404, "试剂已不在系统里");
+    // 组分管码：大字为组分编号（或名称），小字为品种名；实物码：大字为品种名，小字为日期与有效期
+    if (r.comp_code || r.comp_name) return { sample: String(r.comp_code || r.comp_name), note: [r.name, r.comp_code ? r.comp_name : ""].filter(Boolean).join(" · ") };
+    return { sample: String(r.name), note: [r.received, r.expires_on ? `有效期 ${r.expires_on}` : ""].filter(Boolean).join(" · ") };
   }
   const cell = (await c.query(CELL_VIEW_SQL, [row.target_id])).rows[0] as Record<string, unknown> | undefined;
   if (!cell) throw new HttpError(404, "细胞记录已不在系统里");

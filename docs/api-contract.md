@@ -117,6 +117,20 @@
 - `POST /qr/cell-labels {cell_name, passage?, frozen_on?, copies ≤50, printer_id}`：新建冻存标签，建待补录细胞批次 + 一张码，同码打印 N 份（需正常登录与标签打印权限）
 - `GET /cells` 支持 `pending=1` 只看待补录，`stats.pending` 为待补录条数；细胞字段新增 `viability`（活率 %，0–100）
 
+## 试剂档案（`lab-qr-codes.md` 第 5 节，迁移 022）
+
+标注「扫码范围」的接口也接受手机设备凭证，其余只认正常登录。
+
+- `GET /reagents?q=`（扫码范围）：品种列表，搜名称、品牌、货号、规格及组分编号 / 名称；每行带 `in_stock`（未用完的实物数）、`attachments`、`component_codes`
+- `POST /reagents`：新建品种 `{name, kind: commercial|homemade|other, brand?, catalog_no?, spec?, storage?, remarks?, components?: [{code, name, storage}]}`；有货号时「品牌 + 货号」唯一，没货号时「名称 + 品牌 + 规格」唯一，重复 `409`
+- `GET /reagents/:id`（扫码范围）：品种、组分、附件、实物与 `can_manage`；`PATCH` 修改（组分带 `id` 的原样保留，组分管码继续有效）；`DELETE` 创建人或管理员，仍有实物时 `409`
+- `POST /reagents/:id/items`：入库 / 配制 `{count ≤50, received_at?, expires_on?, opened_on?, location?, container_id?, material_id?, printer_id?}`，每盒一条实物一张码，`received_at` 不填取服务器当前时间；带 `printer_id` 时同时打印（模拟打印机返回 `images`）
+- `PATCH /reagents/items/:id`（扫码范围）：`{status: unopened|in_use|used_up, expires_on?, opened_on?, location?}`，标记在用且没有开封日期时记为今天；`DELETE` 入库人或管理员
+- `POST /reagents/items/:id/print {printer_id, copies?, item?, component_ids?}`：打印实物码与组分管码（码已有就用原来那张）
+- `POST /reagents/:id/attachments`：`multipart/form-data` 字段 `file`，PDF / doc / docx / xls / xlsx / png / jpg，≤20 MB，扩展名须与文件头一致；`GET /reagents/attachments/:id`（扫码范围）下载，PDF 与图片 `inline`、Office 文件 `attachment`；`DELETE` 上传人或管理员，只做标记
+- `GET /reagents/purchases?q=`（扫码范围）：部门采购记录匹配，本人申请、近 90 天收货的在前
+- `POST /qr/:code/bind` 新增 `{kind: "reagent_item", product_id | product: {...}, material_id?, received_at?, expires_on?}`：一瓶一码登记，登记后记为待放入；`GET /qr/:code` 对试剂返回 `item`、`product`、`components`、`attachments` 与 `component_id`（组分管码）；`POST /qr/:code/carry` 与 `POST /qr/place` 同样适用于试剂
+
 ## 留言板
 
 - `GET /feedback?status=open|closed|all`：成员只返回自己的，admin 返回全部；每条带 `unread`
