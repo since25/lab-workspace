@@ -393,3 +393,58 @@ table.sheet-table td.sheet-cell.conflict { background: var(--warn-bg); }
 .rack-picker-slot.occupied { border-style: solid; background: var(--border-soft); color: var(--muted); cursor: not-allowed; opacity: 0.75; }
 .rack-picker-slot.occupied .slot-name { font-size: 11px; max-width: 84px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rack-picker-slot.picked { border-style: solid; border-color: var(--primary); background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+
+/* 紧凑表格、防溢截断、单行操作按钮 */
+.table-compact th, .table-compact td { padding: 7px 10px; vertical-align: middle; }
+.cell-trunc { display: block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell-trunc.sm { max-width: 120px; }
+.cell-trunc.md { max-width: 180px; }
+.cell-trunc.lg { max-width: 340px; }
+.row-actions { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex-wrap: nowrap; }
+.btn-xs { min-height: 26px; height: 26px; padding: 0 8px; font-size: 12px; line-height: 24px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; border-radius: var(--radius); }
+.btn-xs.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+.btn-xs.ghost:hover:not(:disabled) { background: var(--bg); color: var(--text); border-color: var(--border-soft); }
+.btn-xs.qr { border-color: var(--border); background: var(--surface); color: var(--primary-hover); }
+.btn-xs.qr:hover:not(:disabled) { background: var(--primary-soft); border-color: var(--primary); }
+
+/* 冰箱主从分栏与快速录入条 */
+.freezer-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(360px, 0.95fr); gap: 16px; align-items: start; }
+.freezer-inspector { position: sticky; top: calc(var(--topbar-h) + 12px); max-height: calc(100vh - var(--topbar-h) - 24px); overflow-y: auto; }
+.quick-entry-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; padding: 10px 12px; background: var(--surface-alt); border: 1px solid var(--border); border-radius: var(--radius-lg); margin-bottom: 12px; }
+.quick-entry-bar .field { min-width: 0; }
+.quick-entry-bar .grow { flex: 1 1 180px; }
+.quick-entry-inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 8px 10px; background: var(--surface-alt); border: 1px solid var(--border-soft); border-radius: var(--radius); margin-bottom: 10px; }
+.quick-entry-inline input { min-height: 30px; padding: 4px 8px; font-size: 13px; }
+.quick-entry-inline button { min-height: 30px; padding: 4px 10px; font-size: 13px; }
+
+/* 标签打印双栏工作台（table-layout: fixed 防止跨列遮罩） */
+.lp-studio { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(420px, 0.85fr); gap: 16px; align-items: start; }
+.lp-workbench { position: sticky; top: calc(var(--topbar-h) + 12px); max-height: calc(100vh - var(--topbar-h) - 24px); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.lp-table { table-layout: fixed; width: 100%; }
+.lp-table th, .lp-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-table tbody tr { cursor: pointer; }
+.lp-table tbody tr.lp-row-selected td { background: var(--primary-soft); }
+.lp-table tbody tr.lp-row-selected:hover td { background: #e6faf6; }
+.lp-queue-list { display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto; padding-right: 2px; }
+.lp-queue-item { border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 8px 10px; background: var(--surface-alt); display: flex; flex-direction: column; gap: 6px; }
+.lp-queue-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.lp-queue-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.lp-queue-inputs input { min-height: 28px; padding: 3px 7px; font-size: 13px; width: 100%; }
+.lp-char-warn { color: var(--warn-text); font-weight: 600; }
+.lp-tpl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.lp-tpl-btn { text-align: left; padding: 7px 10px; min-height: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); display: flex; flex-direction: column; gap: 2px; }
+.lp-tpl-btn.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-hover); }
+.lp-tpl-btn strong { font-size: 13px; font-weight: 600; }
+.lp-tpl-btn span { font-size: 11px; color: var(--muted); }
+.lp-field-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.lp-field-chip { min-height: 26px; padding: 2px 9px; font-size: 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); color: var(--muted); }
+.lp-field-chip.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-hover); font-weight: 600; }
+.lp-preview-box { border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 10px; background: var(--surface-alt); }
+.lp-preview-grid { display: flex; flex-direction: column; gap: 10px; max-height: 260px; overflow-y: auto; }
+.lp-details summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 4px 0; user-select: none; }
+.lp-details-body { padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+
+@media (max-width: 1040px) {
+  .freezer-layout, .lp-studio { grid-template-columns: 1fr; }
+  .freezer-inspector, .lp-workbench { position: static; max-height: none; overflow: visible; }
+}

@@ -3,7 +3,7 @@ import { audit } from "@/lib/audit";
 import { query } from "@/lib/db";
 import { handle, HttpError, ok, readJson, str } from "@/lib/http";
 import { callLabelPrint, listPrinters, requireLabelPrinting } from "@/lib/label-print";
-import { expandByTubeCount, expandReagentComponents, getSourceItems, labelRows, parseCopies, parseItemIds, parseSource, parseSourceFields, qrCodesFor } from "@/lib/label-sources";
+import { expandByTubeCount, expandReagentComponents, getSourceItems, labelRows, parseCopies, parseItemIds, parseLabelOverrides, parseSource, parseSourceFields, qrCodesFor } from "@/lib/label-sources";
 import { resolveTemplate } from "@/lib/label-templates";
 
 export const POST = handle(async (req: Request) => {
@@ -15,6 +15,7 @@ export const POST = handle(async (req: Request) => {
   const resolved = await resolveTemplate(query, source, body);
   const template = resolved.template;
   const fields = resolved.fields ?? parseSourceFields(source, body.fields);
+  const overrides = parseLabelOverrides(body.overrides);
   const ids = parseItemIds(body.ids);
   const copies = parseCopies(body.copies);
   const printerId = Number(body.printer_id);
@@ -28,7 +29,7 @@ export const POST = handle(async (req: Request) => {
   if (source === "reagents" && body.with_components === true) {
     items = await expandReagentComponents(query, items);
   }
-  const rows = labelRows(items, source, fields, resolved.prefixes, await qrCodesFor(source, template, items, user.id));
+  const rows = labelRows(items, source, fields, resolved.prefixes, await qrCodesFor(source, template, items, user.id), overrides);
   try {
     await query(
       `INSERT INTO label_print_jobs(request_id, user_id, printer_key, template, template_id, fields, row_count, status)

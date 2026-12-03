@@ -429,15 +429,38 @@ export async function getSourceItems(db: MaterialQuery, source: SourceKey, ids: 
 
 const itemCodeKey = (item: SourceItem) => (item.component_id ? `${item.id}:${item.component_id}` : String(item.id));
 
+export type LabelTextOverride = { sample?: string; note?: string };
+
+// 校验前端传来的逐条打印文本覆盖：{ [id]: { sample?, note? } }，单字段限制 200 字符。
+export function parseLabelOverrides(raw: unknown): Record<string, LabelTextOverride> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, LabelTextOverride> = {};
+  let hasAny = false;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!k || !v || typeof v !== "object" || Array.isArray(v)) continue;
+    const rec = v as Record<string, unknown>;
+    const entry: LabelTextOverride = {};
+    if (typeof rec.sample === "string") entry.sample = rec.sample.slice(0, 200);
+    if (typeof rec.note === "string") entry.note = rec.note.slice(0, 200);
+    if (entry.sample !== undefined || entry.note !== undefined) {
+      out[k] = entry;
+      hasAny = true;
+    }
+  }
+  return hasAny ? out : undefined;
+}
+
 // 名称走 sample（大字），其余字段按「标签：值」逐行拼进 note；空值自动跳过。
 // 自定义模板传 prefixes 时，字段前缀按模板原样拼（可为空，表示只打值）。
 // codes：二维码模板时每条记录对应的码（id 或 id:component_id → 短码），统一使用 qr-label-format 与手机单张重打对齐。
+// overrides：打印台针对超长名称的手工短名/副行覆写，仅对主记录生效。
 export function labelRows(
   items: SourceItem[],
   source: SourceKey,
   fields: string[],
   prefixes?: Record<string, string>,
-  codes?: Map<number | string, string>
+  codes?: Map<number | string, string>,
+  overrides?: Record<string, LabelTextOverride>,
 ) {
   const def = source !== "custom" ? sourceDef(source) : null;
   return items.map((item) => {
@@ -448,21 +471,33 @@ export function labelRows(
       if (code) return buildQrLabelRow({ sample: compSample, details: compDetails, code, kind: source });
       return { sample: compSample, note: compDetails.filter(Boolean).join("；") };
     }
+    const ov = overrides?.[String(item.id)];
     const values = fields
       .map((key) => ({ key, label: def?.fields.find((f) => f.key === key)?.label ?? key, value: String(item[key] ?? "").trim() }))
       .filter((v) => v.value);
-    if (!values.length) throw new HttpError(400, `记录「${String(item.name ?? item.item_name ?? item.asset_name ?? item.cell_name ?? item.title ?? item.id)}」没有可打印内容`);
+    const customSample = ov?.sample?.trim();
+    const customNote = ov?.note !== undefined ? ov.note.trim() : undefined;
+    if (!values.length && !customSample) {
+      throw new HttpError(400, `记录「${String(item.name ?? item.item_name ?? item.asset_name ?? item.cell_name ?? item.title ?? item.id)}」没有可打印内容`);
+    }
     const [first, ...rest] = values;
+    const sampleText = customSample || first.value;
     const prefix = (v: { key: string; label: string }) => prefixes && v.key in prefixes ? prefixes[v.key] : `${v.label}：`;
     if (code) {
+      const details = customNote !== undefined
+        ? (customNote ? [customNote] : [])
+        : rest.map((v) => (source === "cells" && v.key === "passage" ? formatPassage(v.value) : v.value));
       return buildQrLabelRow({
-        sample: first.value,
-        details: rest.map((v) => (source === "cells" && v.key === "passage" ? formatPassage(v.value) : v.value)),
+        sample: sampleText,
+        details,
         code,
         kind: source,
       });
     }
-    return { sample: first.value, note: rest.map((v) => `${prefix(v)}${v.value}`).join("；") };
+    const noteText = customNote !== undefined
+      ? customNote
+      : rest.map((v) => `${prefix(v)}${v.value}`).join("；");
+    return { sample: sampleText, note: noteText };
   });
 }
 

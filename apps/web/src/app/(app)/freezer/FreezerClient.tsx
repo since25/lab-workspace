@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import { api, errText } from "@/lib/client";
 import { CONTAINER_WORD, KIND_LABELS, SAMPLE_LABELS, TEMPERATURES, formatLocation, parseSampleLines, rackCellLabel, tempLabel } from "@/lib/freezer";
+import { SimulatedLabels } from "@/app/q/shared";
 import Combobox from "../Combobox";
+import QuickPrintDialog, { usePrinters, type QuickPrintTarget } from "../QuickPrintDialog";
 import { STATUS_LABEL } from "../reagents/shared";
 import FreezerMap from "./FreezerMap";
 import RackSlotPicker from "./RackSlotPicker";
@@ -29,8 +30,6 @@ const STATUS_OPTIONS = [
 ];
 
 export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }: { userId: number; isAdmin: boolean; canViewAll: boolean; canPrint: boolean }) {
-  const router = useRouter();
-  // 选项卡：按冰箱分（"" = 全部）
   const [fid, setFid] = useState("");
   const [view, setView] = useState<"map" | "samples" | "containers">("samples");
   const [scope, setScope] = useState<"mine" | "all">("mine");
@@ -45,6 +44,7 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
   const [racks, setRacks] = useState<Rack[]>([]);
   const [users, setUsers] = useState<{ id: number; display_name: string }[]>([]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [quickPrint, setQuickPrint] = useState<QuickPrintTarget | null>(null);
   const [dialog, setDialog] = useState<
     | { type: "container"; container: Container | null }
     | { type: "store"; containerId: string; preset?: ContainerForm }
@@ -59,8 +59,16 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
   const readOnly = scope === "all";
   const current = freezers.find((f) => String(f.id) === fid);
   const showMap = hasLayout(current);
-  // 没有布局的冰箱不显示布局图
   const effView = view === "map" && !showMap ? "samples" : view;
+
+  // 样品列表顶部的单行快速录入状态
+  const { defaultId: defaultPrinterId } = usePrinters();
+  const [qContainerId, setQContainerId] = useState("");
+  const [qName, setQName] = useState("");
+  const [qProj, setQProj] = useState("");
+  const [qType, setQType] = useState("");
+  const [qBusy, setQBusy] = useState(false);
+  const [qSimImages, setQSimImages] = useState<string[]>();
 
   const scopeParams = useCallback(() => {
     const sp = new URLSearchParams();
@@ -87,7 +95,6 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
     if (!fid) return;
     api<{ racks: Rack[] }>(`/api/v1/freezer/racks?freezer=${fid}`).then((d) => setRacks(d.racks), (e) => setError(errText(e)));
   }, [fid]);
-  // 只用当前冰箱的架子（切换冰箱后、新数据回来前不显示上一台的）
   const shownRacks = racks.filter((r) => String(r.freezer_id) === fid);
   const loadSamples = useCallback(async () => {
     const sp = scopeParams();
@@ -136,12 +143,18 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
     );
     return () => { cancelled = true; };
   }, [filter.container]);
-  // 只对当前列表里看得见、且是自己的勾选项操作（切换冰箱或筛选后，被隐藏的勾选不计入）
+
   const mineSamples = readOnly ? [] : samples.filter((s) => s.owner_id === userId);
   const selectedIds = mineSamples.filter((s) => selected.has(s.id)).map((s) => s.id);
+  const selectedNames = mineSamples.filter((s) => selected.has(s.id)).map((s) => s.name);
   const showOwner = readOnly || samples.some((s) => s.owner_id !== userId);
-
   const shownContainers = useMemo(() => containers.filter((c) => !fid || String(c.freezer_id) === fid), [containers, fid]);
+
+  const effectiveQuickContainer = useMemo(() => {
+    if (filter.container) return filter.container;
+    if (qContainerId && shownContainers.some((c) => String(c.id) === qContainerId)) return qContainerId;
+    return shownContainers[0] ? String(shownContainers[0].id) : "";
+  }, [filter.container, qContainerId, shownContainers]);
 
   function toggle(id: number) {
     const next = new Set(selected);
@@ -154,13 +167,46 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
   function done(msg = "") {
     setDialog(null);
     setSelected(new Set());
-    setMessage(msg);
+    if (msg) setMessage(msg);
     reload();
+  }
+
+  async function handleQuickStore(andPrint: boolean) {
+    if (!effectiveQuickContainer || !qName.trim()) return;
+    setQBusy(true);
+    setError("");
+    setMessage("");
+    setQSimImages(undefined);
+    try {
+      const res = await api<{ ids: number[]; warning?: string }>("/api/v1/freezer/samples", {
+        method: "POST",
+        body: JSON.stringify({
+          container_id: effectiveQuickContainer,
+          samples: [{ name: qName.trim(), project_no: qProj.trim(), sample_type: qType.trim(), remarks: "" }],
+        }),
+      });
+      let msg = `已快速存入「${qName.trim()}」${res.warning ? `（${res.warning}）` : ""}`;
+      if (andPrint && canPrint && defaultPrinterId && res.ids.length) {
+        const pr = await api<{ count: number; simulated?: boolean; images?: string[] }>("/api/v1/qr/samples/print", {
+          method: "POST",
+          body: JSON.stringify({ ids: res.ids, printer_id: Number(defaultPrinterId), copies: 1 }),
+        });
+        msg += pr.simulated ? " · 模拟打印未出纸" : " · 二维码已发送打印";
+        setQSimImages(pr.images);
+      }
+      setQName("");
+      setMessage(msg);
+      reload();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setQBusy(false);
+    }
   }
 
   return (
     <>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
         <h1 style={{ margin: 0 }}>冰箱管理</h1>
         <span className="spacer" style={{ flex: 1 }} />
         {canViewAll && (
@@ -170,19 +216,29 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
           </div>
         )}
         {isAdmin && <button onClick={() => setDialog({ type: "freezers" })}>管理冰箱</button>}
+        {!readOnly && (
+          <>
+            <button onClick={() => setDialog({ type: "container", container: null })}>新建{CONTAINER_WORD}</button>
+            <button className="primary" onClick={() => setDialog({ type: "store", containerId: filter.container })}>批量存入</button>
+          </>
+        )}
       </div>
 
       <div className="tabs" role="tablist">
         {[null, ...freezers].map((f) => {
           const key = f ? String(f.id) : "";
           return (
-            <button key={key} role="tab" aria-selected={fid === key} className={fid === key ? "active" : ""}
+            <button
+              key={key}
+              role="tab"
+              aria-selected={fid === key}
+              className={fid === key ? "active" : ""}
               onClick={() => {
                 setFid(key);
                 setFilter({ ...filter, container: "" });
-                // 带布局的冰箱默认显示布局图
                 if (hasLayout(f ?? undefined)) setView("map");
-              }}>
+              }}
+            >
               {f ? <>{f.name}<span className="muted">（{tempLabel(f.temperature)}）</span></> : "全部"}
               <span className="count">{(f ? counts[f.id] : counts.all) ?? 0}</span>
             </button>
@@ -207,16 +263,16 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
             <label className="field">
               搜索
               <input
-                placeholder="样品 / 项目号 / 类型 / 备注 / 盒子名"
+                style={{ width: 210 }}
+                placeholder="样品 / 项目号 / 类型 / 盒子"
                 value={filter.q}
                 onChange={(e) => setFilter({ ...filter, q: e.target.value })}
                 onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && loadSamples()}
               />
             </label>
-            <button onClick={loadSamples}>搜索</button>
             <label className="field">
               状态
-              <Combobox value={filter.status} options={STATUS_OPTIONS} onChange={(v) => setFilter({ ...filter, status: v })} />
+              <Combobox value={filter.status} options={STATUS_OPTIONS} onChange={(v) => setFilter({ ...filter, status: v })} style={{ minWidth: 100 }} />
             </label>
             <label className="field">
               {CONTAINER_WORD}
@@ -224,18 +280,11 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
                 value={filter.container}
                 allowEmpty
                 emptyLabel="全部"
-                style={{ minWidth: 220 }}
+                style={{ minWidth: 200 }}
                 options={shownContainers.map((c) => ({ value: String(c.id), label: containerLabel(c) }))}
                 onChange={(v) => setFilter({ ...filter, container: v })}
               />
             </label>
-          </>
-        )}
-        <span className="spacer" />
-        {!readOnly && (
-          <>
-            <button onClick={() => setDialog({ type: "container", container: null })}>新建{CONTAINER_WORD}</button>
-            <button className="primary" onClick={() => setDialog({ type: "store", containerId: filter.container })}>批量存入</button>
           </>
         )}
       </div>
@@ -246,6 +295,7 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
       )}
       {message && <div className="notice">{message}</div>}
       {error && <div className="error">{error}</div>}
+      <SimulatedLabels images={qSimImages} />
 
       {effView === "map" && hasLayout(current) ? (
         <FreezerMap
@@ -255,30 +305,92 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
           userId={userId}
           isAdmin={isAdmin}
           readOnly={readOnly}
+          canPrint={canPrint}
           onStore={(t) => setDialog("preset" in t ? { type: "store", containerId: "", preset: t.preset } : { type: "store", containerId: t.containerId })}
           onEditContainer={(c) => setDialog({ type: "container", container: c })}
           onShowSamples={(c) => { setFilter({ q: "", status: "stored", container: String(c.id) }); setView("samples"); }}
           onRack={(rack) => setDialog({ type: "rack", rack })}
-          onChanged={(msg) => { setMessage(msg ?? ""); reload(); }}
+          onQuickPrint={setQuickPrint}
+          onChanged={(msg) => { if (msg) setMessage(msg); reload(); }}
         />
       ) : effView === "samples" ? (
         <>
-          {!readOnly && samples.length > 0 && (
-            <div className="selbar">
-              <button onClick={() => setSelected(allChecked ? new Set() : new Set(mineSamples.map((s) => s.id)))}>
-                {allChecked ? "取消全选" : `全选我的（${mineSamples.length} 管）`}
+          {!readOnly && shownContainers.length > 0 && (
+            <div className="quick-entry-bar">
+              <label className="field" style={{ minWidth: 210 }}>
+                快速存入到
+                <Combobox
+                  value={effectiveQuickContainer}
+                  options={shownContainers.map((c) => ({ value: String(c.id), label: containerLabel(c) }))}
+                  onChange={setQContainerId}
+                />
+              </label>
+              <label className="field grow">
+                样品信息（Enter 直接存入）
+                <input
+                  placeholder="如：pX330-sgRNA1 质粒"
+                  value={qName}
+                  disabled={qBusy}
+                  onChange={(e) => setQName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && qName.trim()) {
+                      e.preventDefault();
+                      void handleQuickStore(false);
+                    }
+                  }}
+                />
+              </label>
+              <label className="field" style={{ width: 110 }}>
+                项目号
+                <input placeholder="选填" value={qProj} disabled={qBusy} onChange={(e) => setQProj(e.target.value)} />
+              </label>
+              <label className="field" style={{ width: 110 }}>
+                样品类型
+                <input placeholder="如 质粒" value={qType} disabled={qBusy} onChange={(e) => setQType(e.target.value)} />
+              </label>
+              <button type="button" className="primary" disabled={qBusy || !qName.trim() || !effectiveQuickContainer} onClick={() => void handleQuickStore(false)}>
+                存入
               </button>
-              <span>已选 {selectedIds.length} 管</span>
-              <button disabled={!selectedIds.length} onClick={() => setDialog({ type: "batch", action: "remove" })}>取出</button>
-              <button disabled={!selectedIds.length} onClick={() => setDialog({ type: "batch", action: "move" })}>转移到{CONTAINER_WORD}…</button>
-              {canPrint && (
-                <button disabled={!selectedIds.length} onClick={() => router.push(`/label-print?source=freezer&ids=${selectedIds.join(",")}`)}>▦ 打印二维码</button>
+              {canPrint && defaultPrinterId && (
+                <button type="button" disabled={qBusy || !qName.trim() || !effectiveQuickContainer} onClick={() => void handleQuickStore(true)}>
+                  ▦ 存入并打码
+                </button>
               )}
-              {selectedIds.length > 0 && <button className="link" onClick={() => setSelected(new Set())}>清除选择</button>}
             </div>
           )}
+
+          {!readOnly && samples.length > 0 && (
+            <div className="selbar">
+              <button className="btn-xs" onClick={() => setSelected(allChecked ? new Set() : new Set(mineSamples.map((s) => s.id)))}>
+                {allChecked ? "取消全选" : `全选我的（${mineSamples.length} 管）`}
+              </button>
+              <span>已选 <strong>{selectedIds.length}</strong> 管</span>
+              <button className="btn-xs" disabled={!selectedIds.length} onClick={() => setDialog({ type: "batch", action: "remove" })}>取出</button>
+              <button className="btn-xs" disabled={!selectedIds.length} onClick={() => setDialog({ type: "batch", action: "move" })}>转移…</button>
+              {canPrint && (
+                <>
+                  <button
+                    className="btn-xs qr"
+                    disabled={!selectedIds.length}
+                    onClick={() => setQuickPrint({ kind: "freezer_samples", ids: selectedIds, names: selectedNames })}
+                  >
+                    ▦ 立即打印二维码
+                  </button>
+                  <Link
+                    href={selectedIds.length ? `/label-print?source=freezer&ids=${selectedIds.join(",")}` : "/label-print?source=freezer"}
+                    className="muted"
+                    style={{ fontSize: 12 }}
+                  >
+                    去打印台微调 →
+                  </Link>
+                </>
+              )}
+              {selectedIds.length > 0 && <button className="link" onClick={() => setSelected(new Set())}>清除</button>}
+            </div>
+          )}
+
           <div className="table-wrap">
-            <table>
+            <table className="table-compact">
               <thead>
                 <tr>
                   {!readOnly && (
@@ -287,62 +399,77 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
                         onChange={() => setSelected(allChecked ? new Set() : new Set(mineSamples.map((s) => s.id)))} />
                     </th>
                   )}
-                  <th>样品信息</th><th>位置</th><th>项目号</th><th>样品类型</th><th>备注</th><th>存入日期</th>
+                  <th>样品信息</th><th>位置</th><th>项目号</th><th>类型</th><th>备注</th><th>存入日期</th>
                   {showOwner && <th>存放人</th>}
                   {filter.status !== "stored" && <th>状态</th>}
-                  <th></th>
+                  <th style={{ width: 120 }}>操作</th>
                 </tr>
               </thead>
               <tbody>
-                {samples.map((s) => (
-                  <tr key={s.id}>
-                    {!readOnly && (
+                {samples.map((s) => {
+                  const loc = sampleLocation(s);
+                  return (
+                    <tr key={s.id}>
+                      {!readOnly && (
+                        <td>
+                          {s.owner_id === userId && (
+                            <input type="checkbox" aria-label={`选择 ${s.name}`} style={{ minHeight: 0 }} checked={selected.has(s.id)} onChange={() => toggle(s.id)} />
+                          )}
+                        </td>
+                      )}
+                      <td><span className="cell-trunc" title={s.name}>{s.name}</span></td>
                       <td>
-                        {s.owner_id === userId && (
-                          <input type="checkbox" aria-label={`选择 ${s.name}`} style={{ minHeight: 0 }} checked={selected.has(s.id)} onChange={() => toggle(s.id)} />
-                        )}
+                        <span className="cell-trunc" title={loc}>
+                          {s.is_shared && <span className="tag">公共</span>}
+                          {loc || <span className="muted">（容器已删）</span>}
+                        </span>
                       </td>
-                    )}
-                    <td className="text-col">{s.name}</td>
-                    <td className="text-col">
-                      {s.is_shared && <span className="tag">公共</span>}
-                      {sampleLocation(s) || <span className="muted">（盒子/框已删除）</span>}
-                    </td>
-                    <td>{s.project_no}</td>
-                    <td>{s.sample_type}</td>
-                    <td className="text-col">{s.remarks}</td>
-                    <td className="nw">{s.stored_on}</td>
-                    {showOwner && <td className="nw">{s.owner_name}</td>}
-                    {filter.status !== "stored" && (
-                      <td className="nw">{s.status === "stored" ? "在库" : <span className="flag">已取出</span>}</td>
-                    )}
-                    <td className="actions">
-                      <button className="link" onClick={() => setDialog({ type: "sample", sample: s })}>{readOnly || s.owner_id !== userId ? "详情" : "编辑"}</button>
-                    </td>
-                  </tr>
-                ))}
+                      <td className="nw">{s.project_no}</td>
+                      <td className="nw">{s.sample_type}</td>
+                      <td><span className="cell-trunc sm" title={s.remarks}>{s.remarks}</span></td>
+                      <td className="nw">{s.stored_on}</td>
+                      {showOwner && <td className="nw">{s.owner_name}</td>}
+                      {filter.status !== "stored" && (
+                        <td className="nw">{s.status === "stored" ? "在库" : <span className="flag">已取出</span>}</td>
+                      )}
+                      <td className="actions">
+                        <div className="row-actions">
+                          {canPrint && (
+                            <button
+                              className="btn-xs qr"
+                              onClick={() => setQuickPrint({ kind: "freezer_samples", ids: [s.id], names: [s.name] })}
+                            >
+                              ▦ 打码
+                            </button>
+                          )}
+                          <button className="btn-xs ghost" onClick={() => setDialog({ type: "sample", sample: s })}>
+                            {readOnly || s.owner_id !== userId ? "详情" : "编辑"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {!samples.length && (
                   <tr><td colSpan={10} className="muted">没有符合条件的样品</td></tr>
                 )}
               </tbody>
             </table>
           </div>
-          <p className="muted" style={{ marginTop: 8 }}>
-            当前显示 {samples.length} 管。
-            {readOnly ? "每管的流转记录在「详情」里查看。" : "勾选样品后可批量取出或转移到其他盒子/框（可当场新建），每管的流转记录在「编辑」里查看。公共框里别人存的样品只能查看。"}
-          </p>
+          <p className="muted" style={{ marginTop: 8, fontSize: 13 }}>当前显示 {samples.length} 管。</p>
+
           {filter.container && boxReagents.length > 0 && (
-            <div className="panel" style={{ marginTop: 16 }}>
+            <div className="panel" style={{ marginTop: 12 }}>
               <h3 style={{ marginTop: 0 }}>盒内试剂（{boxReagents.length}）</h3>
               <div className="table-wrap">
-                <table>
+                <table className="table-compact">
                   <thead><tr><th>试剂名称</th><th>品牌 / 货号</th><th>规格</th><th>状态</th><th>有效期</th><th>经手人</th></tr></thead>
                   <tbody>
                     {boxReagents.map((r) => (
                       <tr key={`${r.id}-${r.component_id ?? 0}`}>
-                        <td className="text-col"><Link href={`/reagents/${r.product_id}`}>{r.name}</Link></td>
-                        <td>{[r.brand, r.catalog_no].filter(Boolean).join(" · ")}</td>
-                        <td>{r.spec}</td>
+                        <td><Link className="cell-trunc" title={r.name} href={`/reagents/${r.product_id}`}>{r.name}</Link></td>
+                        <td className="nw">{[r.brand, r.catalog_no].filter(Boolean).join(" · ")}</td>
+                        <td className="nw">{r.spec}</td>
                         <td className="nw">{STATUS_LABEL[r.status] ?? r.status}</td>
                         <td className="nw">{r.expires_on ?? ""}</td>
                         <td className="nw">{r.operator_name ?? ""}</td>
@@ -356,39 +483,54 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
         </>
       ) : (
         <div className="table-wrap">
-          <table>
+          <table className="table-compact">
             <thead>
               <tr>
-                <th>{CONTAINER_WORD}</th><th>位置</th><th>在库样品</th><th>盒内试剂</th><th>备注</th>
+                <th>{CONTAINER_WORD}</th><th>位置</th><th className="num">在库样品</th><th className="num">盒内试剂</th><th>备注</th>
                 {readOnly && <th>存放人</th>}
-                <th></th>
+                <th style={{ width: 240 }}>操作</th>
               </tr>
             </thead>
             <tbody>
-              {shownContainers.map((c) => (
-                <tr key={c.id}>
-                  <td className="text-col">{c.is_shared && <span className="tag">公共</span>}{KIND_LABELS[c.kind]}「{c.name}」</td>
-                  <td className="text-col">{formatLocation(c)}</td>
-                  <td className="num">{c.sample_count}</td>
-                  <td className="num">{c.reagent_count ? c.reagent_count : ""}</td>
-                  <td className="text-col">{c.remarks}</td>
-                  {readOnly && <td className="nw">{c.owner_name}</td>}
-                  <td className="actions">
-                    <button className="link" onClick={() => { setFilter({ q: "", status: "stored", container: String(c.id) }); setView("samples"); }}>查看内容</button>
-                    {canPrint && c.kind === "box" && (
-                      <button className="link" onClick={() => router.push(`/label-print?source=freezer_box&ids=${c.id}`)}>▦ 打印盒子码</button>
-                    )}
-                    {!readOnly && (
-                      <>
-                        <button className="link" onClick={() => setDialog({ type: "store", containerId: String(c.id) })}>存入</button>
-                        {(c.owner_id === userId || (c.is_shared && isAdmin)) && (
-                          <button className="link" onClick={() => setDialog({ type: "container", container: c })}>编辑</button>
+              {shownContainers.map((c) => {
+                const loc = formatLocation(c);
+                return (
+                  <tr key={c.id}>
+                    <td>
+                      <span className="cell-trunc" title={c.name}>
+                        {c.is_shared && <span className="tag">公共</span>}
+                        {KIND_LABELS[c.kind]}「{c.name}」
+                      </span>
+                    </td>
+                    <td><span className="cell-trunc lg" title={loc}>{loc}</span></td>
+                    <td className="num nw">{c.sample_count}</td>
+                    <td className="num nw">{c.reagent_count ? c.reagent_count : ""}</td>
+                    <td><span className="cell-trunc sm" title={c.remarks}>{c.remarks}</span></td>
+                    {readOnly && <td className="nw">{c.owner_name}</td>}
+                    <td className="actions">
+                      <div className="row-actions">
+                        <button className="btn-xs" onClick={() => { setFilter({ q: "", status: "stored", container: String(c.id) }); setView("samples"); }}>查看</button>
+                        {canPrint && c.kind === "box" && (
+                          <button
+                            className="btn-xs qr"
+                            onClick={() => setQuickPrint({ kind: "freezer_box", id: c.id, name: c.name, position: loc })}
+                          >
+                            ▦ 盒子码
+                          </button>
                         )}
-                      </>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                        {!readOnly && (
+                          <>
+                            <button className="btn-xs" onClick={() => setDialog({ type: "store", containerId: String(c.id) })}>存入</button>
+                            {(c.owner_id === userId || (c.is_shared && isAdmin)) && (
+                              <button className="btn-xs ghost" onClick={() => setDialog({ type: "container", container: c })}>编辑</button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
               {!shownContainers.length && (
                 <tr><td colSpan={7} className="muted">没有盒子/框</td></tr>
               )}
@@ -397,11 +539,12 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
         </div>
       )}
 
+      {quickPrint && <QuickPrintDialog target={quickPrint} onClose={() => setQuickPrint(null)} />}
       {dialog?.type === "container" && (
-        <ContainerDialog container={dialog.container} freezers={freezers} isAdmin={isAdmin} defaultFreezer={fid} onClose={() => setDialog(null)} onSaved={done} />
+        <ContainerDialog container={dialog.container} freezers={freezers} isAdmin={isAdmin} defaultFreezer={fid} canPrint={canPrint} onClose={() => setDialog(null)} onSaved={done} />
       )}
       {dialog?.type === "store" && (
-        <StoreDialog initialContainer={dialog.containerId} preset={dialog.preset} containers={containers} freezers={freezers} isAdmin={isAdmin} onClose={() => setDialog(null)} onSaved={done} />
+        <StoreDialog initialContainer={dialog.containerId} preset={dialog.preset} containers={containers} freezers={freezers} isAdmin={isAdmin} canPrint={canPrint} onClose={() => setDialog(null)} onSaved={done} />
       )}
       {dialog?.type === "batch" && (
         <BatchDialog action={dialog.action} ids={selectedIds} containers={containers} freezers={freezers} isAdmin={isAdmin} onClose={() => setDialog(null)} onSaved={done} />
@@ -423,7 +566,6 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
 
 function ContainerFields({ form, setForm, freezers, isAdmin, fixedPlace, editId }: {
   form: ContainerForm; setForm: (f: ContainerForm) => void; freezers: Freezer[]; isAdmin: boolean;
-  // 从布局图点空格新建时，位置已定，只填名称和备注
   fixedPlace?: string;
   editId?: number;
 }) {
@@ -516,22 +658,55 @@ function ContainerFields({ form, setForm, freezers, isAdmin, fixedPlace, editId 
   );
 }
 
-const CONTAINER_HINT = "盒子/框 = 冰箱里的一个冻存盒或一个框。试剂/样品的名称不在这里填，建好后点「存入」逐管填写；一个框里有几种试剂就填几行。";
+const CONTAINER_HINT = "盒子/框 = 冰箱里的一个冻存盒或一个框。建好后可直接存入样品并打印盒子二维码。";
 
-function ContainerDialog({ container, freezers, isAdmin, defaultFreezer, onClose, onSaved }: {
-  container: Container | null; freezers: Freezer[]; isAdmin: boolean; defaultFreezer: string; onClose: () => void; onSaved: (msg?: string) => void;
+function newRequestId() {
+  return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+}
+
+function ContainerDialog({ container, freezers, isAdmin, defaultFreezer, canPrint, onClose, onSaved }: {
+  container: Container | null; freezers: Freezer[]; isAdmin: boolean; defaultFreezer: string; canPrint: boolean;
+  onClose: () => void; onSaved: (msg?: string) => void;
 }) {
+  const { printers, defaultId } = usePrinters();
   const [form, setForm] = useState(() => (container ? containerForm(container) : { ...EMPTY_CONTAINER, freezer_id: defaultFreezer }));
+  const [printerId, setPrinterId] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [simImages, setSimImages] = useState<string[]>();
+  const [doneMsg, setDoneMsg] = useState("");
+  const chosenPrinter = printerId || defaultId;
 
-  async function save() {
+  async function save(andPrint: boolean) {
     setBusy(true);
     setError("");
     try {
       const d = container
-        ? await api<{ warning: string }>(`/api/v1/freezer/containers/${container.id}`, { method: "PATCH", body: JSON.stringify(form) })
-        : await api<{ warning: string }>("/api/v1/freezer/containers", { method: "POST", body: JSON.stringify(form) });
+        ? await api<{ id?: number; warning: string }>(`/api/v1/freezer/containers/${container.id}`, { method: "PATCH", body: JSON.stringify(form) })
+        : await api<{ id: number; warning: string }>("/api/v1/freezer/containers", { method: "POST", body: JSON.stringify(form) });
+      const cid = container?.id ?? d.id;
+      if (andPrint && canPrint && chosenPrinter && cid && form.kind === "box") {
+        const pr = await api<{ message?: string; simulated?: boolean; images?: string[] }>("/api/v1/label-print/print", {
+          method: "POST",
+          body: JSON.stringify({
+            request_id: newRequestId(),
+            source: "freezer_box",
+            ids: [cid],
+            template: "qr-name",
+            fields: ["name", "position"],
+            printer_id: Number(chosenPrinter),
+            copies: 1,
+          }),
+        });
+        if (pr.images?.length) {
+          setSimImages(pr.images);
+          setDoneMsg("盒子已新建，模拟打印未出纸。");
+          setBusy(false);
+          return;
+        }
+        onSaved("盒子已新建并发送盒子二维码打印。");
+        return;
+      }
       onSaved(d.warning || (container ? "已保存。" : "已新建，可以点「存入」放样品。"));
     } catch (e) {
       setError(errText(e));
@@ -553,11 +728,28 @@ function ContainerDialog({ container, freezers, isAdmin, defaultFreezer, onClose
     <Dialog title={container ? `编辑${CONTAINER_WORD}` : `新建${CONTAINER_WORD}`} onClose={onClose}>
       <p className="muted">{container ? "修改位置后，里面的样品随之一起移动。" : CONTAINER_HINT}</p>
       <ContainerFields form={form} setForm={setForm} freezers={freezers} isAdmin={isAdmin} editId={container?.id} />
+      {!container && canPrint && printers.length > 0 && form.kind === "box" && (
+        <label className="field" style={{ maxWidth: 260 }}>
+          盒子码打印机
+          <select value={chosenPrinter} onChange={(e) => setPrinterId(e.target.value)}>
+            {printers.map((p) => <option key={p.id} value={p.id}>{p.name}{p.is_default ? "（默认）" : ""}</option>)}
+          </select>
+        </label>
+      )}
       {error && <div className="error">{error}</div>}
+      {doneMsg && <div className="notice">{doneMsg}</div>}
+      <SimulatedLabels images={simImages} />
       <div className="dialog-actions">
         {container && <button className="danger" style={{ marginRight: "auto" }} onClick={remove}>删除</button>}
-        <button onClick={onClose}>取消</button>
-        <button className="primary" onClick={save} disabled={busy}>保存</button>
+        <button onClick={() => (simImages ? onSaved(doneMsg) : onClose())}>{simImages ? "完成" : "取消"}</button>
+        {!simImages && (
+          <>
+            {!container && canPrint && printers.length > 0 && form.kind === "box" && (
+              <button disabled={busy || !chosenPrinter} onClick={() => void save(true)}>▦ 保存并打印盒子码</button>
+            )}
+            <button className="primary" onClick={() => void save(false)} disabled={busy}>保存</button>
+          </>
+        )}
       </div>
     </Dialog>
   );
@@ -599,10 +791,11 @@ function targetBody(mode: "existing" | "new", containerId: string, form: Contain
 
 // ---------- 批量存入 ----------
 
-function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, onClose, onSaved }: {
-  initialContainer: string; preset?: ContainerForm; containers: Container[]; freezers: Freezer[]; isAdmin: boolean;
+function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, canPrint, onClose, onSaved }: {
+  initialContainer: string; preset?: ContainerForm; containers: Container[]; freezers: Freezer[]; isAdmin: boolean; canPrint: boolean;
   onClose: () => void; onSaved: (msg?: string) => void;
 }) {
+  const { printers, defaultId } = usePrinters();
   const [mode, setMode] = useState<"existing" | "new">(preset || !containers.length ? "new" : "existing");
   const [containerId, setContainerId] = useState(initialContainer);
   const [form, setForm] = useState(preset ?? EMPTY_CONTAINER);
@@ -614,20 +807,60 @@ function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, 
   const [defaults, setDefaults] = useState({ project_no: "", sample_type: "", remarks: "" });
   const [storedOn, setStoredOn] = useState(() => new Date().toLocaleDateString("sv-SE"));
   const [text, setText] = useState("");
+  const [printSamples, setPrintSamples] = useState(false);
+  const [printBox, setPrintBox] = useState(false);
+  const [printerId, setPrinterId] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [doneMsg, setDoneMsg] = useState("");
+  const [simImages, setSimImages] = useState<string[]>();
   const rows = useMemo(() => parseSampleLines(text, defaults), [text, defaults]);
+  const chosenPrinter = printerId || defaultId;
 
   async function save() {
     if (!rows.length) return setError("请至少填写一管样品");
     setBusy(true);
     setError("");
     try {
-      const d = await api<{ ids: number[]; warning: string }>("/api/v1/freezer/samples", {
+      const d = await api<{ ids: number[]; container_id?: number; warning: string }>("/api/v1/freezer/samples", {
         method: "POST",
         body: JSON.stringify({ ...targetBody(mode, containerId, form), stored_on: storedOn, samples: rows }),
       });
-      onSaved(`已存入 ${d.ids.length} 管。${d.warning}`);
+      const msgs = [`已存入 ${d.ids.length} 管。${d.warning || ""}`];
+      const collectedImgs: string[] = [];
+      if (canPrint && chosenPrinter) {
+        if (printBox && (preset || mode === "new") && d.container_id) {
+          const bp = await api<{ simulated?: boolean; images?: string[] }>("/api/v1/label-print/print", {
+            method: "POST",
+            body: JSON.stringify({
+              request_id: newRequestId(),
+              source: "freezer_box",
+              ids: [d.container_id],
+              template: "qr-name",
+              fields: ["name", "position"],
+              printer_id: Number(chosenPrinter),
+              copies: 1,
+            }),
+          });
+          msgs.push(bp.simulated ? "盒子码模拟打印" : "盒子码已发送");
+          if (bp.images) collectedImgs.push(...bp.images);
+        }
+        if (printSamples && d.ids.length) {
+          const sp = await api<{ count: number; simulated?: boolean; images?: string[] }>("/api/v1/qr/samples/print", {
+            method: "POST",
+            body: JSON.stringify({ ids: d.ids, printer_id: Number(chosenPrinter), copies: 1 }),
+          });
+          msgs.push(sp.simulated ? `样品码模拟打印 ${sp.count} 张` : `样品码已发送 ${sp.count} 张`);
+          if (sp.images) collectedImgs.push(...sp.images);
+        }
+      }
+      if (collectedImgs.length) {
+        setSimImages(collectedImgs);
+        setDoneMsg(msgs.join(" · "));
+        setBusy(false);
+        return;
+      }
+      onSaved(msgs.join(" · "));
     } catch (e) {
       setError(errText(e));
       setBusy(false);
@@ -639,10 +872,30 @@ function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, 
     setBusy(true);
     setError("");
     try {
-      const d = await api<{ warning: string }>("/api/v1/freezer/containers", {
+      const d = await api<{ id: number; warning: string }>("/api/v1/freezer/containers", {
         method: "POST",
         body: JSON.stringify(form),
       });
+      if (printBox && canPrint && chosenPrinter && d.id) {
+        const bp = await api<{ simulated?: boolean; images?: string[] }>("/api/v1/label-print/print", {
+          method: "POST",
+          body: JSON.stringify({
+            request_id: newRequestId(),
+            source: "freezer_box",
+            ids: [d.id],
+            template: "qr-name",
+            fields: ["name", "position"],
+            printer_id: Number(chosenPrinter),
+            copies: 1,
+          }),
+        });
+        if (bp.images?.length) {
+          setSimImages(bp.images);
+          setDoneMsg("已放好空盒子（模拟打印未出纸）。");
+          setBusy(false);
+          return;
+        }
+      }
       onSaved(d.warning || "已放好空盒子。");
     } catch (e) {
       setError(errText(e));
@@ -651,7 +904,7 @@ function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, 
   }
 
   return (
-    <Dialog title={preset ? "放新盒子并存入样品" : "批量存入"} onClose={onClose} wide>
+    <Dialog title={preset ? "放新盒子并存入样品" : "批量存入"} onClose={() => (simImages ? onSaved(doneMsg) : onClose())} wide>
       <h2 style={{ marginTop: 0 }}>1. {preset ? "给这个盒子起个名字" : `存到哪个${CONTAINER_WORD}`}</h2>
       {preset ? (
         <ContainerFields form={form} setForm={setForm} freezers={freezers} isAdmin={isAdmin} fixedPlace={presetPlace} />
@@ -660,7 +913,7 @@ function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, 
       )}
       <h2>2. 样品清单（一行一管{preset ? "，也可先仅放空盒" : ""}）</h2>
       <p className="muted">
-        每行依次为：样品信息、项目号、样品类型、备注，可直接从 Excel 复制这几列粘贴；只写样品信息也可以，其余列留空时使用下面的统一填写。
+        每行依次为：样品信息、项目号、样品类型、备注，可直接从 Excel 复制粘贴；只写样品信息时，其余列取下方统一填写。
       </p>
       <div className="form-grid">
         <label className="field">统一项目号<input value={defaults.project_no} onChange={(e) => setDefaults({ ...defaults, project_no: e.target.value })} /></label>
@@ -668,10 +921,10 @@ function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, 
         <label className="field">统一备注<input value={defaults.remarks} onChange={(e) => setDefaults({ ...defaults, remarks: e.target.value })} /></label>
         <label className="field">存入日期<input type="date" value={storedOn} onChange={(e) => setStoredOn(e.target.value)} /></label>
       </div>
-      <textarea style={{ width: "100%", minHeight: 140 }} value={text} onChange={(e) => setText(e.target.value)} placeholder={"试剂 A\n试剂 B\n……"} />
+      <textarea style={{ width: "100%", minHeight: 130 }} value={text} onChange={(e) => setText(e.target.value)} placeholder={"试剂 A\n试剂 B\n……"} />
       {rows.length > 0 && (
-        <div className="table-wrap" style={{ maxHeight: 240, overflowY: "auto", marginTop: 8 }}>
-          <table>
+        <div className="table-wrap" style={{ maxHeight: 200, overflowY: "auto", marginTop: 8 }}>
+          <table className="table-compact">
             <thead>
               <tr><th>#</th>{(["name", "project_no", "sample_type", "remarks"] as const).map((k) => <th key={k}>{SAMPLE_LABELS[k]}</th>)}</tr>
             </thead>
@@ -683,13 +936,41 @@ function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, 
           </table>
         </div>
       )}
+
+      {canPrint && printers.length > 0 && (
+        <div className="panel" style={{ marginTop: 12, marginBottom: 0, padding: "10px 14px", background: "var(--surface-alt)" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center" }}>
+            <label className="check">
+              <input type="checkbox" checked={printSamples} onChange={(e) => setPrintSamples(e.target.checked)} />
+              存入后立即打印样品二维码
+            </label>
+            {(preset || (mode === "new" && form.kind === "box")) && (
+              <label className="check">
+                <input type="checkbox" checked={printBox} onChange={(e) => setPrintBox(e.target.checked)} />
+                同时打印盒子二维码
+              </label>
+            )}
+            {(printSamples || printBox) && (
+              <select value={chosenPrinter} onChange={(e) => setPrinterId(e.target.value)} style={{ marginLeft: "auto" }}>
+                {printers.map((p) => <option key={p.id} value={p.id}>{p.name}{p.is_default ? "（默认）" : ""}</option>)}
+              </select>
+            )}
+          </div>
+        </div>
+      )}
+
       {error && <div className="error">{error}</div>}
+      {doneMsg && <div className="notice">{doneMsg}</div>}
+      <SimulatedLabels images={simImages} />
+
       <div className="dialog-actions">
-        <button onClick={onClose}>取消</button>
-        {preset && (
+        <button onClick={() => (simImages ? onSaved(doneMsg) : onClose())}>{simImages ? "完成" : "取消"}</button>
+        {!simImages && preset && (
           <button onClick={saveEmptyBox} disabled={busy || !form.name.trim()}>仅放空盒</button>
         )}
-        <button className="primary" onClick={save} disabled={busy || !rows.length || (!!preset && !form.name.trim())}>存入 {rows.length} 管</button>
+        {!simImages && (
+          <button className="primary" onClick={save} disabled={busy || !rows.length || (!!preset && !form.name.trim())}>存入 {rows.length} 管</button>
+        )}
       </div>
     </Dialog>
   );
@@ -874,11 +1155,10 @@ function FreezersDialog({ freezers, onClose, onChanged }: { freezers: Freezer[];
   return (
     <Dialog title="管理冰箱" onClose={onClose}>
       <p className="muted">
-        冰箱由管理员统一维护，其他人新建盒子/框时只能从这里选择。停用后不能再往里新建，已有记录不受影响。
-        带架子的冰箱（如 -80℃）填写「布局」后会显示布局图，可在图上放架子并分配给个人；只有隔板的冰箱不用填。
+        冰箱由管理员统一维护。带架子的冰箱（如 -80℃）填写「布局」后会显示布局图。
       </p>
       <div className="table-wrap" style={{ marginBottom: 12 }}>
-        <table>
+        <table className="table-compact">
           <thead><tr><th>名称</th><th>温度</th><th>布局</th><th>存放地点</th><th>备注</th><th>状态</th><th></th></tr></thead>
           <tbody>
             {freezers.map((f) => (
@@ -888,8 +1168,10 @@ function FreezersDialog({ freezers, onClose, onChanged }: { freezers: Freezer[];
                 <td>{f.location}</td><td>{f.remarks}</td>
                 <td className="nw">{f.is_active ? "启用" : <span className="muted">停用</span>}</td>
                 <td className="actions">
-                  <button className="link" onClick={() => edit(f)}>编辑</button>
-                  <button className="link" onClick={() => remove(f)}>删除</button>
+                  <div className="row-actions">
+                    <button className="btn-xs ghost" onClick={() => edit(f)}>编辑</button>
+                    <button className="btn-xs ghost" onClick={() => remove(f)}>删除</button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -981,7 +1263,7 @@ function RackDialog({ freezerId, rack, onClose, onSaved }: {
 
   return (
     <Dialog title={`第 ${rack.shelf_no} 层 · ${rack.position}号架${existing ? "" : "（放置新架子）"}`} onClose={onClose}>
-      <p className="muted">只有被分配的人能往这个架子里放盒子；改分配不会移动已有盒子。不确定每层放几盒时，可先按实际数一下再改。</p>
+      <p className="muted">只有被分配的人能往这个架子里放盒子；改分配不会移动已有盒子。</p>
       <div className="form-grid">
         <label className="field">
           分配给

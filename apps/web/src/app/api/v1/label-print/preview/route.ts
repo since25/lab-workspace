@@ -2,7 +2,7 @@ import { requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { handle, HttpError, ok, readJson } from "@/lib/http";
 import { callLabelPrint, requireLabelPrinting } from "@/lib/label-print";
-import { expandByTubeCount, expandReagentComponents, getSourceItems, labelRows, parseItemIds, parseSource, parseSourceFields, qrCodesFor } from "@/lib/label-sources";
+import { expandByTubeCount, expandReagentComponents, getSourceItems, labelRows, parseItemIds, parseLabelOverrides, parseSource, parseSourceFields, qrCodesFor } from "@/lib/label-sources";
 import { parseTemplateDraft, resolveDraft, resolveTemplate } from "@/lib/label-templates";
 
 export const POST = handle(async (req: Request) => {
@@ -18,6 +18,7 @@ export const POST = handle(async (req: Request) => {
     resolved = await resolveTemplate(query, source, body);
   }
   const fields = resolved.fields ?? parseSourceFields(source, body.fields);
+  const overrides = parseLabelOverrides(body.overrides);
   let items = await getSourceItems(query, source, parseItemIds(body.ids), user);
   if (source === "cells" && body.by_tube_count === true) {
     items = expandByTubeCount(items);
@@ -27,7 +28,7 @@ export const POST = handle(async (req: Request) => {
   }
   const printerId = typeof body.printer_id === "string" ? body.printer_id.trim() : "";
   const result = await callLabelPrint("/api/preview", {
-    rows: labelRows(items, source, fields, resolved.prefixes, await qrCodesFor(source, resolved.template, items, user.id)), layout: "two-up", template: resolved.template,
+    rows: labelRows(items, source, fields, resolved.prefixes, await qrCodesFor(source, resolved.template, items, user.id), overrides), layout: "two-up", template: resolved.template,
     ...(resolved.style ? { style: resolved.style } : {}),
     ...(printerId ? { printer_id: printerId } : {}),
   });
