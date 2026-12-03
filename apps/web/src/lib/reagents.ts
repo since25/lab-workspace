@@ -135,6 +135,7 @@ export function parseItem(body: Record<string, unknown>) {
     expires_on: date(body.expires_on, "有效期"),
     opened_on: date(body.opened_on, "开封日期"),
     location: limited(body.location, "位置", 120),
+    aliquot_note: limited(body.aliquot_note, "分装规格/备注", 120),
     container_id: Number.isInteger(cid) && cid > 0 ? cid : null,
     material_id: Number.isInteger(mid) && mid > 0 ? mid : null,
   };
@@ -144,9 +145,9 @@ export async function insertItems(c: Db, productId: number, item: ReturnType<typ
   const ids: number[] = [];
   for (let i = 0; i < count; i++) {
     const r = await c.query<{ id: number }>(
-      `INSERT INTO reagent_items(product_id, received_at, operator_id, expires_on, opened_on, container_id, location, material_id, status)
-       VALUES ($1, coalesce($2, now()), $3, $4, $5, $6, $7, $8, CASE WHEN $5::date IS NULL THEN 'unopened' ELSE 'in_use' END) RETURNING id`,
-      [productId, item.received_at, userId, item.expires_on, item.opened_on, item.container_id, item.location, item.material_id]
+      `INSERT INTO reagent_items(product_id, received_at, operator_id, expires_on, opened_on, container_id, location, aliquot_note, material_id, status)
+       VALUES ($1, coalesce($2, now()), $3, $4, $5, $6, $7, $8, $9, CASE WHEN $5::date IS NULL THEN 'unopened' ELSE 'in_use' END) RETURNING id`,
+      [productId, item.received_at, userId, item.expires_on, item.opened_on, item.container_id, item.location, item.aliquot_note, item.material_id]
     );
     ids.push(r.rows[0].id);
   }
@@ -170,7 +171,7 @@ export async function loadProduct(id: number) {
     [id]
   );
   if (!product) return null;
-  const [components, attachments, items] = await Promise.all([
+  const [components, attachments, rawItems, compPlaces] = await Promise.all([
     query("SELECT id, code, name, storage FROM reagent_components WHERE product_id = $1 ORDER BY sort, id", [id]),
     query(
       `SELECT a.id, a.filename, a.mime, a.size, a.created_at, a.uploaded_by, u.display_name AS uploader
@@ -178,13 +179,36 @@ export async function loadProduct(id: number) {
         WHERE a.product_id = $1 AND a.deleted_at IS NULL ORDER BY a.created_at`,
       [id]
     ),
-    query(ITEM_SQL + " WHERE i.product_id = $1 ORDER BY (i.status = 'used_up'), i.received_at DESC, i.id DESC", [id]),
+    query<Record<string, unknown> & { id: number }>(
+      ITEM_SQL + " WHERE i.product_id = $1 ORDER BY (i.status = 'used_up'), i.received_at DESC, i.id DESC",
+      [id]
+    ),
+    query<{ item_id: number; component_id: number; code: string; name: string; location: string; box_name: string | null; freezer_name: string | null }>(
+      `SELECT ric.item_id, ric.component_id, rc.code, rc.name, ric.location, ct.name AS box_name, f.name AS freezer_name
+         FROM reagent_item_components ric
+         JOIN reagent_items i ON i.id = ric.item_id
+         JOIN reagent_components rc ON rc.id = ric.component_id
+         LEFT JOIN freezer_containers ct ON ct.id = ric.container_id
+         LEFT JOIN freezers f ON f.id = ct.freezer_id
+        WHERE i.product_id = $1
+        ORDER BY rc.sort, rc.id`,
+      [id]
+    ),
   ]);
+  const cpMap = new Map<number, { component_id: number; label: string; place: string }[]>();
+  for (const cp of compPlaces) {
+    const p = itemPlace(cp);
+    if (!p) continue;
+    const list = cpMap.get(cp.item_id) ?? [];
+    list.push({ component_id: cp.component_id, label: cp.code || cp.name, place: p });
+    cpMap.set(cp.item_id, list);
+  }
+  const items = rawItems.map((it) => ({ ...it, component_places: cpMap.get(it.id) ?? [] }));
   return { product, components, attachments, items };
 }
 
 export const ITEM_SQL = `SELECT i.id, i.product_id, i.received_at, i.expires_on::text AS expires_on, i.opened_on::text AS opened_on,
-       i.location, i.status, i.container_id, i.material_id, i.operator_id, u.display_name AS operator,
+       i.location, i.aliquot_note, i.status, i.container_id, i.material_id, i.operator_id, u.display_name AS operator,
        ct.name AS box_name, f.name AS freezer_name,
        (SELECT q.code FROM qr_codes q WHERE q.target_kind = 'reagent_item' AND q.target_id = i.id AND q.status = 'bound' AND q.component_id IS NULL
          ORDER BY q.created_at LIMIT 1) AS code
@@ -294,4 +318,17 @@ export async function matchPurchases(user: SessionUser, q: string) {
       LIMIT 15`,
     [like, user.display_name]
   );
+}
+
+export async function getPurchaseById(id: number) {
+  const [row] = await query(
+    `SELECT m.id, m.item_name, m.brand, m.spec_model, m.material_code, m.requester,
+            m.unit, m.quantity::float8 AS quantity, m.received_qty::float8 AS received_qty,
+            (SELECT count(*)::int FROM reagent_items i WHERE i.material_id = m.id) AS registered_count,
+            to_char(coalesce(m.last_received_on, m.requested_on), 'YYYY-MM-DD') AS date
+       FROM material_items m
+      WHERE m.id = $1`,
+    [id]
+  );
+  return row ?? null;
 }

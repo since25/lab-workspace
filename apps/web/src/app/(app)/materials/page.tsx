@@ -181,8 +181,9 @@ export default function MaterialsPage() {
                 </td>
                 <td className="nw">
                   <div className="mono">{m.material_code}</div>
-                  <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
-                    {m.used_up_requested_at && !m.is_used_up && <div>已申请用完，待管理员批准</div>}
+                  <div className="muted" style={{ marginTop: 4, fontSize: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <Link href={`/reagents?from_material=${m.id}`}>登记/分装</Link>
+                    {m.used_up_requested_at && !m.is_used_up && <span>已申请用完，待管理员批准</span>}
                     {m.is_used_up ? isAdmin && <button className="link" style={{ color: "inherit", padding: 0 }} disabled={busy !== null} onClick={() => changeUsage(m, "restore")}>恢复显示</button>
                       : (isAdmin || !m.used_up_requested_at) && <button className="link" style={{ color: "inherit", padding: 0 }} disabled={busy !== null} onClick={() => changeUsage(m, "mark")}>{isAdmin ? "标记已用完" : "申请已用完"}</button>}
                   </div>

@@ -5,6 +5,10 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, download, errText } from "@/lib/client";
 import type { SheetColumn, SheetMeta, SheetRow, SheetVisibility } from "@/lib/sheets";
+import { CONTAINER_WORD, KIND_LABELS, tempLabel } from "@/lib/freezer";
+import Combobox from "../../Combobox";
+import RackSlotPicker from "../../freezer/RackSlotPicker";
+import { type Container, type ContainerForm, EMPTY_CONTAINER, type Freezer, containerLabel, hasLayout } from "../../freezer/types";
 import { ColumnEditor, fromDraftColumns, toDraftColumns, VISIBILITY_LABEL, type DraftColumn } from "../ColumnEditor";
 
 interface ConflictState {
@@ -21,6 +25,20 @@ function toInputText(col: SheetColumn, val: unknown): string {
     return String(val) === "true" ? "true" : "false";
   }
   return String(val);
+}
+
+function formatTotalAmount(concRaw: unknown, volRaw: unknown): string | null {
+  const c = Number(concRaw);
+  const v = Number(volRaw);
+  if (concRaw === "" || concRaw === null || concRaw === undefined || volRaw === "" || volRaw === null || volRaw === undefined) return null;
+  if (!Number.isFinite(c) || !Number.isFinite(v) || c < 0 || v < 0) return null;
+  const ng = c * v;
+  return ng >= 1000 ? `${(ng / 1000).toFixed(2)} µg` : `${Math.round(ng)} ng`;
+}
+
+function csvCell(v: unknown): string {
+  const s = v === null || v === undefined ? "" : String(v);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 function compareCells(col: SheetColumn, a: unknown, b: unknown): number {
@@ -85,6 +103,12 @@ export default function SheetDetailPage() {
   const [importing, setImporting] = useState(false);
   const [importErr, setImportErr] = useState("");
 
+  // 勾选行与闭环操作（批量存入冰箱 / 一键打印标签）
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [storeOpen, setStoreOpen] = useState(false);
+  const [storedIds, setStoredIds] = useState<number[] | null>(null);
+  const [printingBatch, setPrintingBatch] = useState(false);
+
   const gridRef = useRef<HTMLTableElement | null>(null);
 
   const syncRowRefs = useCallback((list: SheetRow[]) => {
@@ -98,7 +122,7 @@ export default function SheetDetailPage() {
     rowDataRef.current = dMap;
   }, []);
 
-  const refresh = useCallback(async () => {
+  async function refresh() {
     setLoading(true);
     setError("");
     try {
@@ -107,13 +131,14 @@ export default function SheetDetailPage() {
       setRows(res.rows);
       syncRowRefs(res.rows);
       setDrafts({});
+      setSelectedIds(new Set());
       setConflict(null);
     } catch (e) {
       setError(errText(e));
     } finally {
       setLoading(false);
     }
-  }, [sheetId, syncRowRefs]);
+  }
 
   useEffect(() => {
     if (!Number.isInteger(sheetId) || sheetId <= 0) return;
@@ -216,8 +241,91 @@ export default function SheetDetailPage() {
     });
   }
 
+  // 测样闭环列识别（按列名匹配）
+  const colsByRole = useMemo(() => {
+    const cols = sheet?.columns ?? [];
+    const find = (re: RegExp) => cols.find((c) => re.test(c.name));
+    return {
+      name: find(/样品|名称/) ?? cols[0],
+      conc: find(/浓度/),
+      vol: find(/体积/),
+      total: find(/总量/),
+      project: find(/项目/),
+      sampleType: find(/类型/),
+      remark: find(/备注/),
+    };
+  }, [sheet]);
+
+  function toggleRow(id: number) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  const visibleSelected = useMemo(
+    () => visibleRows.filter((r) => selectedIds.has(r.id)),
+    [visibleRows, selectedIds]
+  );
+  const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.id));
+
+  function buildSampleFromRow(row: SheetRow) {
+    const d = row.data;
+    const name = colsByRole.name ? String(d[colsByRole.name.key] ?? "").trim() : "";
+    const conc = colsByRole.conc ? String(d[colsByRole.conc.key] ?? "").trim() : "";
+    const vol = colsByRole.vol ? String(d[colsByRole.vol.key] ?? "").trim() : "";
+    const total = colsByRole.total ? String(d[colsByRole.total.key] ?? "").trim() : "";
+    const rawRemark = colsByRole.remark ? String(d[colsByRole.remark.key] ?? "").trim() : "";
+    const remarks = [
+      conc ? `${conc}ng/µL` : "",
+      vol ? `${vol}µL` : "",
+      total ? `总量 ${total}` : "",
+      rawRemark,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    return {
+      name,
+      project_no: colsByRole.project ? String(d[colsByRole.project.key] ?? "").trim() : "",
+      sample_type: colsByRole.sampleType ? String(d[colsByRole.sampleType.key] ?? "").trim() : "",
+      remarks,
+    };
+  }
+
+  async function handlePrintSelected() {
+    if (!sheet || !visibleSelected.length) return;
+    setError("");
+    setPrintingBatch(true);
+    try {
+      const cols = sheet.columns;
+      const lines = [
+        cols.map((c) => csvCell(c.name)).join(","),
+        ...visibleSelected.map((r) =>
+          cols
+            .map((c) => {
+              const v = r.data[c.key];
+              if (c.type === "checkbox") return csvCell(v ? "是" : "");
+              return csvCell(v);
+            })
+            .join(",")
+        ),
+      ];
+      const batchName = `${sheet.name}-${new Date().toISOString().slice(11, 16)}`;
+      const res = await api<{ batch: { id: number } }>("/api/v1/label-print/custom-batches", {
+        method: "POST",
+        body: JSON.stringify({ batch_name: batchName, csv_text: lines.join("\n") }),
+      });
+      router.push(`/label-print?source=custom&batch_id=${res.batch.id}`);
+    } catch (e) {
+      setError(errText(e));
+      setPrintingBatch(false);
+    }
+  }
+
   // 按行串行保存单元格，读取最新的 rowVersionRef / rowDataRef，避免连续编辑同行多列误报 409
-  function enqueueSaveCell(rowId: number, col: SheetColumn, nextValue: unknown, force = false) {
+  function enqueueSaveCell(rowId: number, col: SheetColumn, nextValue: unknown, force = false, skipAutoTotal = false) {
     const prev = rowQueueRef.current.get(rowId) ?? Promise.resolve();
     const task = prev.then(async () => {
       const cellKey = `${rowId}:${col.key}`;
@@ -247,6 +355,20 @@ export default function SheetDetailPage() {
         clearDraft(cellKey);
         setConflict((c) => (c && c.rowId === rowId ? null : c));
         setSaveState("saved");
+
+        if (
+          !skipAutoTotal &&
+          colsByRole.total &&
+          colsByRole.conc &&
+          colsByRole.vol &&
+          (col.key === colsByRole.conc.key || col.key === colsByRole.vol.key) &&
+          col.key !== colsByRole.total.key
+        ) {
+          const totalStr = formatTotalAmount(res.row.data[colsByRole.conc.key], res.row.data[colsByRole.vol.key]);
+          if (totalStr !== null) {
+            enqueueSaveCell(rowId, colsByRole.total, totalStr, false, true);
+          }
+        }
       } catch (e) {
         const err = e as Error & { status?: number; data?: { conflict?: boolean; latest?: SheetRow } };
         if (err.status === 409 && err.data?.conflict && err.data.latest) {
@@ -264,6 +386,67 @@ export default function SheetDetailPage() {
       }
     });
     rowQueueRef.current.set(rowId, task.catch(() => {}));
+  }
+
+  async function handleCellPaste(e: React.ClipboardEvent<HTMLInputElement>, rIdx: number, cIdx: number) {
+    if (!sheet || !sheet.can_edit) return;
+    const raw = e.clipboardData.getData("text");
+    if (!raw || (!raw.includes("\n") && !raw.includes("\t"))) return;
+    e.preventDefault();
+    const lines = raw
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .filter((l) => l.trim() !== "");
+    if (!lines.length) return;
+
+    const toCreate: Record<string, unknown>[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const cells = lines[i].split("\t");
+      const targetIdx = rIdx + i;
+      if (targetIdx < visibleRows.length) {
+        const row = visibleRows[targetIdx];
+        for (let j = 0; j < cells.length; j++) {
+          const col = sheet.columns[cIdx + j];
+          if (!col || col.type === "checkbox") continue;
+          const cellKey = `${row.id}:${col.key}`;
+          clearDraft(cellKey);
+          enqueueSaveCell(row.id, col, cells[j].trim());
+        }
+      } else {
+        const data: Record<string, unknown> = {};
+        for (let j = 0; j < cells.length; j++) {
+          const col = sheet.columns[cIdx + j];
+          if (!col || col.type === "checkbox") continue;
+          data[col.key] = cells[j].trim();
+        }
+        if (colsByRole.conc && colsByRole.vol && colsByRole.total && data[colsByRole.total.key] === undefined) {
+          const totalStr = formatTotalAmount(data[colsByRole.conc.key], data[colsByRole.vol.key]);
+          if (totalStr !== null) data[colsByRole.total.key] = totalStr;
+        }
+        toCreate.push(data);
+      }
+    }
+
+    if (toCreate.length) {
+      setSaveState("saving");
+      try {
+        const res = await api<{ rows: SheetRow[] }>(`/api/v1/sheets/${sheetId}/rows`, {
+          method: "POST",
+          body: JSON.stringify({ rows: toCreate }),
+        });
+        for (const r of res.rows) {
+          rowVersionRef.current.set(r.id, r.version);
+          rowDataRef.current.set(r.id, r.data);
+        }
+        setRows((prev) => [...prev, ...res.rows]);
+        setSaveState("saved");
+      } catch (err) {
+        setError(errText(err));
+        setSaveState("error");
+        return;
+      }
+    }
+    setNotice(`已从剪贴板粘贴 ${lines.length} 行`);
   }
 
   async function addRow() {
@@ -301,6 +484,12 @@ export default function SheetDetailPage() {
       rowVersionRef.current.delete(row.id);
       rowDataRef.current.delete(row.id);
       setRows((prev) => prev.filter((r) => r.id !== row.id));
+      setSelectedIds((prev) => {
+        if (!prev.has(row.id)) return prev;
+        const next = new Set(prev);
+        next.delete(row.id);
+        return next;
+      });
       if (conflict?.rowId === row.id) setConflict(null);
     } catch (e) {
       setError(errText(e));
@@ -413,6 +602,11 @@ export default function SheetDetailPage() {
 
     if (e.key === "Enter") {
       e.preventDefault();
+      if (!e.shiftKey && rIdx === visibleRows.length - 1 && sheet?.can_edit) {
+        (e.currentTarget as HTMLElement).blur();
+        void addRow();
+        return;
+      }
       const nextR = e.shiftKey ? rIdx - 1 : rIdx + 1;
       if (nextR >= 0 && nextR < visibleRows.length) {
         focusCell(nextR, cIdx);
@@ -510,9 +704,16 @@ export default function SheetDetailPage() {
       )}
 
       {notice && (
-        <div className="notice" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div className="notice" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <span>{notice}</span>
-          <button type="button" className="link" onClick={() => setNotice("")}>关闭</button>
+          <span style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            {storedIds && storedIds.length > 0 && (
+              <Link href={`/label-print?source=freezer&ids=${storedIds.join(",")}`} style={{ fontWeight: 600 }}>
+                ▦ 立即打印这 {storedIds.length} 管二维码 →
+              </Link>
+            )}
+            <button type="button" className="link" onClick={() => { setNotice(""); setStoredIds(null); }}>关闭</button>
+          </span>
         </div>
       )}
       {error && <p className="error">{error}</p>}
@@ -530,6 +731,16 @@ export default function SheetDetailPage() {
         </button>
         {activeFilterCount > 0 && (
           <button type="button" className="link" onClick={() => setColFilters({})}>清空筛选</button>
+        )}
+        {visibleSelected.length > 0 && (
+          <>
+            <button type="button" className="primary" onClick={() => setStoreOpen(true)}>
+              ❄️ 批量存入冰箱（{visibleSelected.length}）
+            </button>
+            <button type="button" disabled={printingBatch} onClick={handlePrintSelected}>
+              {printingBatch ? "生成批次中…" : `▦ 一键打印标签（${visibleSelected.length}）`}
+            </button>
+          </>
         )}
         <span className="spacer" />
         {sheet.can_edit && (
@@ -560,6 +771,15 @@ export default function SheetDetailPage() {
         <table ref={gridRef} className="sheet-table">
           <thead>
             <tr>
+              <th style={{ width: 30, textAlign: "center" }}>
+                <input
+                  type="checkbox"
+                  aria-label="全选"
+                  style={{ minHeight: 0 }}
+                  checked={allVisibleSelected}
+                  onChange={() => setSelectedIds(allVisibleSelected ? new Set() : new Set(visibleRows.map((r) => r.id)))}
+                />
+              </th>
               <th className="sheet-rn">#</th>
               {sheet.columns.map((col) => (
                 <th
@@ -578,6 +798,7 @@ export default function SheetDetailPage() {
             </tr>
             {showFilters && (
               <tr className="sheet-filter-row">
+                <th />
                 <th className="sheet-rn" />
                 {sheet.columns.map((col) => (
                   <th key={col.key}>
@@ -620,13 +841,22 @@ export default function SheetDetailPage() {
           <tbody>
             {visibleRows.length === 0 ? (
               <tr>
-                <td colSpan={sheet.columns.length + (sheet.can_edit ? 2 : 1)} className="muted" style={{ padding: 16 }}>
-                  {rows.length === 0 ? "暂无数据行，点击「+ 新增行」或「导入追加」开始录入。" : "没有匹配当前筛选条件的行。"}
+                <td colSpan={sheet.columns.length + (sheet.can_edit ? 3 : 2)} className="muted" style={{ padding: 16 }}>
+                  {rows.length === 0 ? "暂无数据行，点击「+ 新增行」或直接粘贴多行内容开始录入。" : "没有匹配当前筛选条件的行。"}
                 </td>
               </tr>
             ) : (
               visibleRows.map((row, rIdx) => (
                 <tr key={row.id}>
+                  <td style={{ textAlign: "center", padding: "0 4px" }}>
+                    <input
+                      type="checkbox"
+                      aria-label={`选择第 ${rIdx + 1} 行`}
+                      style={{ minHeight: 0 }}
+                      checked={selectedIds.has(row.id)}
+                      onChange={() => toggleRow(row.id)}
+                    />
+                  </td>
                   <td className="sheet-rn">{rIdx + 1}</td>
                   {sheet.columns.map((col, cIdx) => {
                     const cellKey = `${row.id}:${col.key}`;
@@ -712,6 +942,7 @@ export default function SheetDetailPage() {
                             enqueueSaveCell(row.id, col, e.target.value);
                           }}
                           onKeyDown={(e) => handleCellKeyDown(e, rIdx, cIdx, row, col)}
+                          onPaste={(e) => void handleCellPaste(e, rIdx, cIdx)}
                         />
                       </td>
                     );
@@ -736,9 +967,22 @@ export default function SheetDetailPage() {
       </div>
 
       <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-        提示：直接点击单元格编辑，失焦或按 Enter 自动保存；支持 Tab / Shift+Tab / 方向键切换单元格，Esc 撤销当前编辑。
+        提示：直接点击单元格编辑，失焦或按 Enter 自动保存（末行按 Enter 自动新增行）；支持从 Excel/剪贴板多行粘贴、Tab/方向键切换单元格、Esc 撤销当前编辑。
         {visibleRows.length !== rows.length && ` 当前筛选显示 ${visibleRows.length} / ${rows.length} 行。`}
       </p>
+
+      {storeOpen && (
+        <StoreSheetRowsDialog
+          samples={visibleSelected.map(buildSampleFromRow).filter((s) => s.name)}
+          onClose={() => setStoreOpen(false)}
+          onSaved={(ids, warning) => {
+            setStoreOpen(false);
+            setSelectedIds(new Set());
+            setStoredIds(ids);
+            setNotice(`已存入 ${ids.length} 管到冰箱${warning ? `。${warning}` : ""}`);
+          }}
+        />
+      )}
 
       {/* 列与设置弹窗 */}
       {showSettings && (
@@ -816,5 +1060,137 @@ export default function SheetDetailPage() {
         </div>
       )}
     </>
+  );
+}
+
+function StoreSheetRowsDialog({
+  samples,
+  onClose,
+  onSaved,
+}: {
+  samples: { name: string; project_no: string; sample_type: string; remarks: string }[];
+  onClose: () => void;
+  onSaved: (ids: number[], warning: string) => void;
+}) {
+  const [containers, setContainers] = useState<Container[]>([]);
+  const [freezers, setFreezers] = useState<Freezer[]>([]);
+  const [mode, setMode] = useState<"existing" | "new">("existing");
+  const [containerId, setContainerId] = useState("");
+  const [form, setForm] = useState<ContainerForm>(EMPTY_CONTAINER);
+  const [storedOn, setStoredOn] = useState(() => new Date().toLocaleDateString("sv-SE"));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    Promise.all([
+      api<{ containers: Container[] }>("/api/v1/freezer/containers"),
+      api<{ freezers: Freezer[] }>("/api/v1/freezer/freezers"),
+    ]).then(
+      ([cRes, fRes]) => {
+        setContainers(cRes.containers);
+        setFreezers(fRes.freezers);
+        if (!cRes.containers.length) setMode("new");
+      },
+      (e) => setError(errText(e))
+    );
+  }, []);
+
+  const selectedFreezer = freezers.find((f) => String(f.id) === form.freezer_id);
+  const layout = hasLayout(selectedFreezer);
+
+  async function save() {
+    if (!samples.length) return setError("所选行样品名称均为空，请先填写样品名");
+    setBusy(true);
+    setError("");
+    try {
+      const body = mode === "new" ? { new_container: form, stored_on: storedOn, samples } : { container_id: containerId, stored_on: storedOn, samples };
+      const r = await api<{ ids: number[]; warning: string }>("/api/v1/freezer/samples", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      onSaved(r.ids, r.warning);
+    } catch (e) {
+      setError(errText(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="dialog-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div className="dialog wide" role="dialog" aria-modal="true">
+        <h2 style={{ marginTop: 0 }}>批量存入冰箱（{samples.length} 管）</h2>
+        <div className="seg" style={{ marginBottom: 12 }}>
+          <button type="button" className={mode === "existing" ? "active" : ""} onClick={() => setMode("existing")}>已有{CONTAINER_WORD}</button>
+          <button type="button" className={mode === "new" ? "active" : ""} onClick={() => setMode("new")}>新建{CONTAINER_WORD}</button>
+        </div>
+        {mode === "existing" ? (
+          <label className="field" style={{ marginBottom: 12 }}>
+            放到哪个{CONTAINER_WORD}
+            <Combobox value={containerId} placeholder="选择" options={containers.map((c) => ({ value: String(c.id), label: containerLabel(c) }))} onChange={setContainerId} />
+          </label>
+        ) : (
+          <div className="form-grid" style={{ marginBottom: 12 }}>
+            <label className="field">
+              冰箱
+              <Combobox
+                value={form.freezer_id}
+                options={freezers.filter((f) => f.is_active).map((f) => ({ value: String(f.id), label: `${f.name}（${tempLabel(f.temperature)}）` }))}
+                onChange={(v) => setForm({ ...form, freezer_id: v, shelf_no: "", rack_no: "", tier_no: "", depth_no: "", slot_no: "" })}
+              />
+            </label>
+            <label className="field">
+              类型
+              <div className="seg">
+                {Object.entries(KIND_LABELS).map(([k, label]) => (
+                  <button key={k} type="button" className={form.kind === k ? "active" : ""} onClick={() => setForm({ ...form, kind: k })}>{label}</button>
+                ))}
+              </div>
+            </label>
+            <label className="field wide">
+              {form.kind === "basket" ? "框" : "盒子"}名称
+              <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="如：测样暂存盒 1" />
+            </label>
+            {layout && form.kind === "box" ? (
+              <div className="field wide">
+                存放格位
+                <RackSlotPicker
+                  freezerId={form.freezer_id}
+                  value={{ shelf_no: form.shelf_no, rack_no: form.rack_no, tier_no: form.tier_no, depth_no: form.depth_no }}
+                  allowLoose
+                  shelfCount={selectedFreezer?.shelf_count}
+                  onChange={(next) => setForm({ ...form, ...next, slot_no: "" })}
+                />
+              </div>
+            ) : (
+              <>
+                <label className="field">冰箱第几层<input type="number" min={1} value={form.shelf_no} onChange={(e) => setForm({ ...form, shelf_no: e.target.value })} /></label>
+                <label className="field">第几个架子（选填）<input type="number" min={1} value={form.rack_no} onChange={(e) => setForm({ ...form, rack_no: e.target.value })} /></label>
+              </>
+            )}
+          </div>
+        )}
+        <label className="field" style={{ maxWidth: 200, marginBottom: 10 }}>
+          存入日期
+          <input type="date" value={storedOn} onChange={(e) => setStoredOn(e.target.value)} />
+        </label>
+        <div className="table-wrap" style={{ maxHeight: 180, overflowY: "auto" }}>
+          <table>
+            <thead><tr><th>样品信息</th><th>项目号</th><th>备注（含浓度/体积/总量）</th></tr></thead>
+            <tbody>
+              {samples.map((s, idx) => (
+                <tr key={idx}><td>{s.name}</td><td>{s.project_no}</td><td>{s.remarks}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {error && <p className="error">{error}</p>}
+        <div className="dialog-actions">
+          <button type="button" onClick={onClose} disabled={busy}>取消</button>
+          <button type="button" className="primary" onClick={save} disabled={busy || !samples.length}>
+            {busy ? "存入中…" : `确认存入 ${samples.length} 管`}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

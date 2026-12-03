@@ -10,8 +10,9 @@ import { KIND_LABEL, ProductFields, STATUS_LABEL, fmtSize, fmtTime, usePurchases
 type Product = ProductDraft & { id: number; created_by: number | null; creator: string | null };
 type Attachment = { id: number; filename: string; mime: string; size: number; created_at: string; uploaded_by: number | null; uploader: string | null };
 type Item = {
-  id: number; received_at: string; expires_on: string | null; opened_on: string | null; location: string; status: string;
+  id: number; received_at: string; expires_on: string | null; opened_on: string | null; location: string; aliquot_note: string; status: string;
   operator: string | null; operator_id: number | null; box_name: string | null; freezer_name: string | null; code: string | null; material_id: number | null;
+  component_places?: { component_id: number; label: string; place: string }[];
 };
 type Detail = { product: Product; components: (Component & { id: number })[]; attachments: Attachment[]; items: Item[]; can_manage: boolean };
 type Printer = { id: number; name: string; is_default: boolean };
@@ -28,6 +29,7 @@ export default function ReagentPage() {
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
   const [stocking, setStocking] = useState(false);
+  const [initialMaterial, setInitialMaterial] = useState<Purchase | null>(null);
   const [printing, setPrinting] = useState<Item | null>(null);
   const file = useRef<HTMLInputElement>(null);
 
@@ -35,6 +37,18 @@ export default function ReagentPage() {
   useEffect(() => {
     load();
     api<{ user: { id: number; role: string } }>("/api/v1/auth/me").then((r) => setMe(r.user), () => {});
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("stock_in") === "1") {
+      const mid = Number(sp.get("material_id"));
+      if (Number.isInteger(mid) && mid > 0) {
+        api<{ item: Purchase | null }>(`/api/v1/reagents/purchases?id=${mid}`).then((r) => {
+          if (r.item) setInitialMaterial(r.item);
+          setStocking(true);
+        }, () => setStocking(true));
+      } else {
+        Promise.resolve().then(() => setStocking(true));
+      }
+    }
   }, [load]);
 
   async function act(fn: () => Promise<unknown>) {
@@ -125,7 +139,7 @@ export default function ReagentPage() {
         </div>
         {d.items.length ? (
           <table>
-            <thead><tr><th>码</th><th>{p.kind === "homemade" ? "配制时间" : "入库时间"}</th><th>经手人</th><th>有效期</th><th>开封</th><th>位置</th><th>状态</th><th></th></tr></thead>
+            <thead><tr><th>码</th><th>{p.kind === "homemade" ? "配制时间" : "入库时间"}</th><th>经手人</th><th>有效期</th><th>开封</th><th>分装/备注</th><th>位置</th><th>状态</th><th></th></tr></thead>
             <tbody>
               {d.items.map((i) => (
                 <tr key={i.id} className={i.status === "used_up" ? "muted" : ""}>
@@ -134,7 +148,15 @@ export default function ReagentPage() {
                   <td>{i.operator}</td>
                   <td className="nw">{i.expires_on}</td>
                   <td className="nw">{i.opened_on}</td>
-                  <td>{place(i)}</td>
+                  <td>{i.aliquot_note}</td>
+                  <td>
+                    {place(i)}
+                    {i.component_places?.map((cp) => (
+                      <div key={cp.component_id} className="muted" style={{ fontSize: 12 }}>
+                        {cp.label}：{cp.place}
+                      </div>
+                    ))}
+                  </td>
                   <td>{STATUS_LABEL[i.status]}</td>
                   <td className="actions">
                     {i.status === "unopened" && <button className="link" onClick={() => setStatus(i, "in_use")}>开封</button>}
@@ -153,7 +175,7 @@ export default function ReagentPage() {
       </section>
 
       {editing && <EditProduct detail={d} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
-      {stocking && <StockIn product={p} onClose={() => { setStocking(false); load(); }} />}
+      {stocking && <StockIn product={p} initialPurchase={initialMaterial} onClose={() => { setStocking(false); setInitialMaterial(null); load(); }} />}
       {printing && <PrintCodes item={printing} components={d.components} onClose={() => { setPrinting(null); load(); }} />}
     </>
   );
@@ -198,11 +220,11 @@ function usePrinters() {
 }
 
 // 入库 / 登记配制：N 盒（瓶），每盒一张码；时间不填按服务器当前时间
-function StockIn({ product, onClose }: { product: Product; onClose: () => void }) {
+function StockIn({ product, initialPurchase, onClose }: { product: Product; initialPurchase?: Purchase | null; onClose: () => void }) {
   const printers = usePrinters();
   const [boxes, setBoxes] = useState<{ id: number; name: string; freezer_name: string; kind: string }[]>([]);
-  const [form, setForm] = useState({ count: "1", received_at: "", expires_on: "", location: "", container_id: "", printer_id: "", purchase: "" });
-  const [picked, setPicked] = useState<Purchase | null>(null);
+  const [form, setForm] = useState({ count: "1", received_at: "", expires_on: "", location: "", aliquot_note: "", container_id: "", printer_id: "", purchase: "" });
+  const [picked, setPicked] = useState<Purchase | null>(initialPurchase ?? null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [images, setImages] = useState<string[]>();
@@ -221,7 +243,7 @@ function StockIn({ product, onClose }: { product: Product; onClose: () => void }
         method: "POST",
         body: JSON.stringify({
           count: Number(form.count), received_at: form.received_at ? new Date(form.received_at).toISOString() : "", expires_on: form.expires_on,
-          location: form.location, container_id: form.container_id, material_id: picked?.id ?? "", printer_id: form.printer_id || null,
+          location: form.location, aliquot_note: form.aliquot_note, container_id: form.container_id, material_id: picked?.id ?? "", printer_id: form.printer_id || null,
         }),
       });
       setMsg(`已登记 ${r.ids.length} 个${form.printer_id ? (r.simulated ? "，模拟打印未出纸" : "，标签已发送") : ""}`);
@@ -250,6 +272,7 @@ function StockIn({ product, onClose }: { product: Product; onClose: () => void }
             </select>
           </label>
           {!form.container_id && <label className="field">位置<input value={form.location} onChange={set("location")} placeholder="如 4℃ 冰箱 2 层" /></label>}
+          <label className="field">分装规格 / 备注<input value={form.aliquot_note} onChange={set("aliquot_note")} placeholder="如 50µL/管 · 批号 2026A" /></label>
           <label className="field">
             打印码
             <select value={form.printer_id} onChange={set("printer_id")}>

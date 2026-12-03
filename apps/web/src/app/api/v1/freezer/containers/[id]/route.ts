@@ -44,6 +44,11 @@ export const DELETE = handle(async (req: Request, ctx: RouteContext<"/api/v1/fre
     if (r.rowCount) throw new HttpError(409, "里面还有在库样品（含其他人放在公共框里的），请先取出或转移");
     const rg = await c.query("SELECT 1 FROM reagent_items WHERE container_id = $1 AND status IN ('unopened', 'in_use') LIMIT 1", [id]);
     if (rg.rowCount) throw new HttpError(409, "盒内还有未用完的试剂，请先移出再删除");
+    const rcp = await c.query(
+      "SELECT 1 FROM reagent_item_components ric JOIN reagent_items i ON i.id = ric.item_id WHERE ric.container_id = $1 AND i.status IN ('unopened', 'in_use') LIMIT 1",
+      [id]
+    );
+    if (rcp.rowCount) throw new HttpError(409, "盒内还有未用完的试剂组分，请先移出再删除");
     await c.query("DELETE FROM freezer_containers WHERE id = $1", [id]);
     await voidQrCodesForTarget(c, "freezer_box", id, user.id);
     const snapshot = Object.fromEntries(FIELDS.map((k) => [k, old[k] ?? null]));

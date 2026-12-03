@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api, errText } from "@/lib/client";
-import { EMPTY_PRODUCT, KIND_LABEL, ProductFields, fromPurchase, usePurchases, type ProductDraft } from "./shared";
+import { EMPTY_PRODUCT, KIND_LABEL, ProductFields, fromPurchase, usePurchases, type ProductDraft, type Purchase } from "./shared";
 
 type Row = { id: number; name: string; kind: string; brand: string; catalog_no: string; spec: string; storage: string; in_stock: number; attachments: number; component_codes: string | null };
 
@@ -14,6 +14,19 @@ export default function ReagentsPage() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
+  const [fromMaterial, setFromMaterial] = useState<Purchase | null>(null);
+
+  useEffect(() => {
+    const mid = Number(new URLSearchParams(window.location.search).get("from_material"));
+    if (Number.isInteger(mid) && mid > 0) {
+      api<{ item: Purchase | null }>(`/api/v1/reagents/purchases?id=${mid}`).then((r) => {
+        if (r.item) {
+          setFromMaterial(r.item);
+          setCreating(true);
+        }
+      }, () => {});
+    }
+  }, []);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -52,14 +65,14 @@ export default function ReagentsPage() {
           </tbody>
         </table>
       </div>
-      {creating && <NewProduct onClose={() => setCreating(false)} />}
+      {creating && <NewProduct initialPurchase={fromMaterial} onClose={() => { setCreating(false); setFromMaterial(null); }} />}
     </>
   );
 }
 
-function NewProduct({ onClose }: { onClose: () => void }) {
+function NewProduct({ initialPurchase, onClose }: { initialPurchase: Purchase | null; onClose: () => void }) {
   const router = useRouter();
-  const [draft, setDraft] = useState<ProductDraft>(EMPTY_PRODUCT);
+  const [draft, setDraft] = useState<ProductDraft>(() => (initialPurchase ? fromPurchase(initialPurchase, EMPTY_PRODUCT) : EMPTY_PRODUCT));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const purchases = usePurchases(draft.name, draft.kind === "commercial" && !draft.brand);
@@ -69,7 +82,7 @@ function NewProduct({ onClose }: { onClose: () => void }) {
     setError("");
     try {
       const r = await api<{ id: number }>("/api/v1/reagents", { method: "POST", body: JSON.stringify(draft) });
-      router.push(`/reagents/${r.id}`);
+      router.push(initialPurchase ? `/reagents/${r.id}?stock_in=1&material_id=${initialPurchase.id}` : `/reagents/${r.id}`);
     } catch (e) {
       setError(errText(e));
       setBusy(false);

@@ -41,16 +41,37 @@ export const GET = handle(async (_req: Request, ctx: RouteContext<"/api/v1/qr/[c
   }
 
   if (row.target_kind === "reagent_item") {
-    // 试剂：任何登录成员可看可登记（docs/lab-qr-codes.md 第 8 节）；组分管码另带 component_id，页面定位到该组分
-    const [item] = await query<Record<string, unknown> & { product_id: number }>(ITEM_SQL + " WHERE i.id = $1", [row.target_id]);
+    // 试剂：任何登录成员可看可登记（docs/lab-qr-codes.md 第 8 节）；组分管码另带 component_id，页面定位到该组分并优先显示该组分位置
+    const [item] = await query<Record<string, unknown> & { id: number; product_id: number }>(ITEM_SQL + " WHERE i.id = $1", [row.target_id]);
     if (!item) throw new HttpError(404, "试剂已不在系统里");
-    const [[product], components, attachments, ocr_status] = await Promise.all([
+    const [[product], components, attachments, compPlaces, ocr_status] = await Promise.all([
       query("SELECT id, name, kind, brand, catalog_no, spec, storage, remarks FROM reagent_products WHERE id = $1", [item.product_id]),
-      query("SELECT id, code, name, storage FROM reagent_components WHERE product_id = $1 ORDER BY sort, id", [item.product_id]),
+      query<{ id: number; code: string; name: string; storage: string }>(
+        "SELECT id, code, name, storage FROM reagent_components WHERE product_id = $1 ORDER BY sort, id",
+        [item.product_id]
+      ),
       query("SELECT id, filename, mime, size FROM reagent_attachments WHERE product_id = $1 AND deleted_at IS NULL ORDER BY created_at", [item.product_id]),
+      query<{ component_id: number; location: string; box_name: string | null; freezer_name: string | null }>(
+        `SELECT ric.component_id, ric.location, ct.name AS box_name, f.name AS freezer_name
+           FROM reagent_item_components ric
+           LEFT JOIN freezer_containers ct ON ct.id = ric.container_id
+           LEFT JOIN freezers f ON f.id = ct.freezer_id
+          WHERE ric.item_id = $1`,
+        [item.id]
+      ),
       getOcrStatus(),
     ]);
-    return ok({ ...base, ...extra, ocr_status, item: { ...item, place: itemPlace(item) }, product, components, attachments, component_id: row.component_id ?? null });
+    const compPlaceMap = new Map(compPlaces.map((cp) => [cp.component_id, itemPlace(cp)]));
+    const enrichedComponents = components.map((c) => ({ ...c, place: compPlaceMap.get(c.id) ?? "" }));
+    const activePlace = (row.component_id ? compPlaceMap.get(row.component_id) : "") || itemPlace(item);
+    return ok({
+      ...base, ...extra, ocr_status,
+      item: { ...item, place: activePlace },
+      product,
+      components: enrichedComponents,
+      attachments,
+      component_id: row.component_id ?? null,
+    });
   }
 
   const [cell] = await query(CELL_VIEW_SQL, [row.target_id]);

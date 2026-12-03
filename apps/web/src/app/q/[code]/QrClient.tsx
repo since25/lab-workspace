@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errText } from "@/lib/client";
 import type { OcrStatus } from "@/lib/ocr-health";
 import BoxClient from "@/app/f/b/[id]/BoxClient";
+import RackSlotPicker, { type SlotValue } from "@/app/(app)/freezer/RackSlotPicker";
 import { PhotoBox, Reprint } from "../shared";
 import { EMPTY_PRODUCT, KIND_LABEL, STATUS_LABEL, fmtSize, fmtTime, usePurchases, type ProductDraft } from "@/app/(app)/reagents/shared";
 
@@ -19,7 +20,7 @@ type Sample = {
   status: string; owner_name: string; location: string; box_name: string;
 };
 type ReagentItem = {
-  id: number; received_at: string; expires_on: string | null; opened_on: string | null; status: string; operator: string | null; place: string;
+  id: number; received_at: string; expires_on: string | null; opened_on: string | null; status: string; operator: string | null; place: string; aliquot_note?: string;
 };
 type View = {
   code: string; status: "blank" | "bound" | "void"; kind: "freezer_box" | "freezer_sample" | "cell_batch" | "reagent_item" | null;
@@ -28,7 +29,7 @@ type View = {
   limited?: boolean; sample?: Sample; mine?: boolean;
   cell?: Cell; takes?: { actor: string; count: number; created_at: string }[];
   item?: ReagentItem; product?: { id: number; name: string; kind: string; brand: string; catalog_no: string; spec: string; storage: string; remarks: string };
-  components?: { id: number; code: string; name: string; storage: string }[];
+  components?: { id: number; code: string; name: string; storage: string; place?: string }[];
   attachments?: { id: number; filename: string; mime: string; size: number }[];
   component_id?: number | null;
 };
@@ -51,7 +52,7 @@ export default function QrClient({ code }: { code: string }) {
   return (
     <div className="box-page">
       {view.status === "void" && <Head title="这张码已作废" sub={view.code} />}
-      {view.status === "blank" && <Bind view={view} onBound={() => { setJustBound(true); load(); }} />}
+      {view.status === "blank" && <Bind view={view} onBound={(skipCarry) => { setJustBound(!skipCarry); load(); }} />}
       {view.kind === "freezer_sample" && view.status === "bound" && <SampleView view={view} reload={load} carryHint={justBound} />}
       {view.kind === "reagent_item" && view.status === "bound" && <ReagentView view={view} reload={load} carryHint={justBound} />}
       {view.kind === "cell_batch" && view.status === "bound" && <CellView view={view} reload={load} />}
@@ -96,15 +97,15 @@ function More({ code, canVoid, onVoided, children }: { code: string; canVoid?: b
 // ---- 空白码绑定 ----
 type Pick = "box" | "sample" | "cell-new" | "cell-old" | "reagent" | null;
 
-function Bind({ view, onBound }: { view: View; onBound: () => void }) {
+function Bind({ view, onBound }: { view: View; onBound: (skipCarry?: boolean) => void }) {
   const [pick, setPick] = useState<Pick>(null);
   const [error, setError] = useState("");
 
-  async function bind(body: Record<string, unknown>) {
+  async function bind(body: Record<string, unknown>, skipCarry = false) {
     setError("");
     try {
       await api(`/api/v1/qr/${view.code}/bind`, { method: "POST", body: JSON.stringify(body) });
-      onBound();
+      onBound(skipCarry);
     } catch (e) {
       setError(errText(e));
     }
@@ -127,7 +128,14 @@ function Bind({ view, onBound }: { view: View; onBound: () => void }) {
       {pick === "box" && (
         <BoxPicker onPick={(id) => bind({ kind: "freezer_box", target_id: id })} onCreate={(box) => bind({ kind: "freezer_box", box })} onCancel={() => setPick(null)} />
       )}
-      {pick === "sample" && <Search kind="freezer_sample" onPick={(id) => bind({ kind: "freezer_sample", target_id: id })} onCancel={() => setPick(null)} />}
+      {pick === "sample" && (
+        <SamplePicker
+          preset={view.preset_name}
+          onPickExisting={(id) => bind({ kind: "freezer_sample", target_id: id })}
+          onCreate={(sample) => bind({ kind: "freezer_sample", sample }, Boolean(sample.container_id))}
+          onCancel={() => setPick(null)}
+        />
+      )}
       {pick === "cell-old" && <Search kind="cell_batch" onPick={(id) => bind({ kind: "cell_batch", target_id: id })} onCancel={() => setPick(null)} />}
       {pick === "cell-new" && (
         <CellForm
@@ -176,10 +184,16 @@ function BoxPicker({ onPick, onCreate, onCancel }: {
 
 type Freezer = { id: number; name: string; temperature: string; location: string; shelf_count: number | null; racks_per_shelf: number | null };
 
+const EMPTY_SLOT: SlotValue = { shelf_no: "", rack_no: "", tier_no: "", depth_no: "" };
+
 // 扫码页里直接新建盒子（本人的），建好即绑定这张码；不跳到需要完整登录的冰箱页
 function NewBox({ onSubmit, onCancel }: { onSubmit: (box: Record<string, unknown>) => Promise<void>; onCancel: () => void }) {
   const [freezers, setFreezers] = useState<Freezer[] | null>(null);
   const [freezerId, setFreezerId] = useState("");
+  const [name, setName] = useState("");
+  const [shelfNo, setShelfNo] = useState("");
+  const [rackNo, setRackNo] = useState("");
+  const [slot, setSlot] = useState<SlotValue>(EMPTY_SLOT);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -192,10 +206,20 @@ function NewBox({ onSubmit, onCancel }: { onSubmit: (box: Record<string, unknown
     );
   }, []);
   const f = freezers?.find((x) => String(x.id) === freezerId);
+  const hasLayout = Boolean(f?.shelf_count && f?.racks_per_shelf);
+  const ready = hasLayout
+    ? Boolean(freezerId && name.trim() && slot.shelf_no && (!slot.rack_no || (slot.tier_no && slot.depth_no)))
+    : Boolean(freezerId && name.trim() && shelfNo);
+
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (!ready) return;
     setBusy(true);
-    await onSubmit(Object.fromEntries(new FormData(e.currentTarget)));
+    await onSubmit(
+      hasLayout
+        ? { freezer_id: freezerId, name: name.trim(), ...slot }
+        : { freezer_id: freezerId, name: name.trim(), shelf_no: shelfNo, rack_no: rackNo }
+    );
     setBusy(false);
   }
   return (
@@ -203,19 +227,33 @@ function NewBox({ onSubmit, onCancel }: { onSubmit: (box: Record<string, unknown
       {error && <p className="error">{error}</p>}
       <label className="field">
         冰箱
-        <select name="freezer_id" value={freezerId} onChange={(e) => setFreezerId(e.target.value)} required>
+        <select
+          name="freezer_id"
+          value={freezerId}
+          onChange={(e) => {
+            setFreezerId(e.target.value);
+            setSlot(EMPTY_SLOT);
+            setShelfNo("");
+            setRackNo("");
+          }}
+          required
+        >
           <option value="" disabled>选择冰箱</option>
           {freezers?.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.temperature}℃{x.location ? ` · ${x.location}` : ""}</option>)}
         </select>
       </label>
-      <div className="form-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
-        <label className="field">层<input name="shelf_no" type="number" min={1} max={f?.shelf_count ?? undefined} required /></label>
-        <label className="field">架号<input name="rack_no" type="number" min={1} max={f?.racks_per_shelf ?? undefined} placeholder="可空" /></label>
-      </div>
-      <label className="field">盒子名称<input name="name" required /></label>
+      {hasLayout ? (
+        <RackSlotPicker freezerId={freezerId} value={slot} onChange={setSlot} allowLoose shelfCount={f?.shelf_count} />
+      ) : (
+        <div className="form-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+          <label className="field">层<input name="shelf_no" type="number" min={1} max={f?.shelf_count ?? undefined} value={shelfNo} onChange={(e) => setShelfNo(e.target.value)} required /></label>
+          <label className="field">架号<input name="rack_no" type="number" min={1} max={f?.racks_per_shelf ?? undefined} placeholder="可空" value={rackNo} onChange={(e) => setRackNo(e.target.value)} /></label>
+        </div>
+      )}
+      <label className="field">盒子名称<input name="name" value={name} onChange={(e) => setName(e.target.value)} required /></label>
       <div className="box-bar">
         <button type="button" onClick={onCancel}>返回</button>
-        <button className="primary" disabled={busy}>保存</button>
+        <button className="primary" disabled={busy || !ready}>保存</button>
       </div>
     </form>
   );
@@ -249,16 +287,109 @@ function Search({ kind, onPick, onCancel }: { kind: "freezer_sample" | "cell_bat
   );
 }
 
+function SamplePicker({
+  preset,
+  onPickExisting,
+  onCreate,
+  onCancel,
+}: {
+  preset: string;
+  onPickExisting: (id: number) => void;
+  onCreate: (sample: Record<string, unknown>) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [tab, setTab] = useState<"new" | "old">("new");
+  const [boxes, setBoxes] = useState<{ id: number; name: string; freezer_name: string; is_shared: boolean }[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api<{ containers: { id: number; name: string; freezer_name: string; is_shared: boolean }[] }>("/api/v1/freezer/containers").then(
+      (r) => setBoxes(r.containers),
+      () => {}
+    );
+  }, []);
+
+  if (tab === "old") {
+    return (
+      <>
+        <div className="seg" style={{ marginBottom: 10 }}>
+          <button type="button" onClick={() => setTab("new")}>＋ 新建样品</button>
+          <button type="button" className="active" onClick={() => setTab("old")}>关联已有样品</button>
+        </div>
+        <Search kind="freezer_sample" onPick={onPickExisting} onCancel={onCancel} />
+      </>
+    );
+  }
+
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBusy(true);
+    await onCreate(Object.fromEntries(new FormData(e.currentTarget)));
+    setBusy(false);
+  }
+
+  return (
+    <>
+      <div className="seg" style={{ marginBottom: 10 }}>
+        <button type="button" className="active" onClick={() => setTab("new")}>＋ 新建样品</button>
+        <button type="button" onClick={() => setTab("old")}>关联已有样品</button>
+      </div>
+      <form className="box-entry" onSubmit={submit}>
+        <label className="field">样品名称<input name="name" defaultValue={preset} required /></label>
+        <div className="form-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+          <label className="field">项目号<input name="project_no" /></label>
+          <label className="field">类型<input name="sample_type" placeholder="如 DNA / RNA / 质粒" /></label>
+        </div>
+        <label className="field">备注（浓度/体积/说明）<input name="remarks" placeholder="如 120ng/µL, 30µL" /></label>
+        <label className="field">
+          放进盒子（不选则稍后扫盒子码放入）
+          <select name="container_id" defaultValue="">
+            <option value="">暂不放盒（保存后去扫盒子码）</option>
+            {boxes.map((b) => (
+              <option key={b.id} value={b.id}>{b.freezer_name} · {b.name}{b.is_shared ? "（公共）" : ""}</option>
+            ))}
+          </select>
+        </label>
+        <div className="box-bar">
+          <button type="button" onClick={onCancel}>返回</button>
+          <button className="primary" disabled={busy}>保存</button>
+        </div>
+      </form>
+    </>
+  );
+}
+
 // ---- 冰箱样品（一管）----
 function SampleView({ view, reload, carryHint }: { view: View; reload: () => void; carryHint?: boolean }) {
   const s = view.sample!;
   const [confirm, setConfirm] = useState(false);
   const [carrying, setCarrying] = useState(!!carryHint);
   const [reprint, setReprint] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
   if (view.limited) return <Head title="这管样品不是你的" sub={`属于 ${s.owner_name}`} />;
+
+  async function saveEdit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/v1/freezer/samples/${s.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(Object.fromEntries(new FormData(e.currentTarget))),
+      });
+      setEditing(false);
+      setMsg("样品信息已更新");
+      reload();
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function remove() {
     if (!confirm) return setConfirm(true);
@@ -285,27 +416,45 @@ function SampleView({ view, reload, carryHint }: { view: View; reload: () => voi
       <Head title={s.name} sub={s.status === "stored" ? s.location : "已取出"} tag={<span className="box-owner">{s.owner_name}</span>} />
       {msg && <p className="notice">{msg}</p>}
       {error && <p className="error">{error}</p>}
-      {carrying && (
+      {carrying && !editing && (
         <div className="place-banner">
           <span>去扫要放进的盒子（10 分钟内）</span>
           <PhotoBox ocrStatus={view.ocr_status} onPlaced={(t) => { setCarrying(false); setMsg(t); reload(); }} />
         </div>
       )}
-      <Kv rows={[["项目号", s.project_no], ["类型", s.sample_type], ["存入日期", s.stored_on], ["备注", s.remarks]]} />
-      {reprint ? (
-        <Reprint code={view.code} onClose={() => setReprint(false)} />
+      {editing ? (
+        <form className="box-entry" onSubmit={saveEdit}>
+          <label className="field">样品名称<input name="name" defaultValue={s.name} required /></label>
+          <div className="form-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+            <label className="field">项目号<input name="project_no" defaultValue={s.project_no} /></label>
+            <label className="field">类型<input name="sample_type" defaultValue={s.sample_type} /></label>
+          </div>
+          <label className="field">备注（浓度/体积/说明）<input name="remarks" defaultValue={s.remarks} placeholder="如 120ng/µL, 30µL" /></label>
+          <div className="box-bar">
+            <button type="button" onClick={() => setEditing(false)} disabled={busy}>取消</button>
+            <button className="primary" disabled={busy}>{busy ? "保存中…" : "保存"}</button>
+          </div>
+        </form>
       ) : (
-        <More code={view.code} canVoid={view.can_void} onVoided={reload}>
-          {view.can_print && <button className="link" onClick={() => setReprint(true)}>重打标签</button>}
-        </More>
-      )}
-      {!reprint && view.mine && (
-        <div className="box-bar">
-          {s.status === "stored" && (
-            <button className={confirm ? "danger strong" : "danger"} onClick={remove}>{confirm ? "确认取出" : "取出"}</button>
+        <>
+          <Kv rows={[["项目号", s.project_no], ["类型", s.sample_type], ["存入日期", s.stored_on], ["备注", s.remarks]]} />
+          {reprint ? (
+            <Reprint code={view.code} onClose={() => setReprint(false)} />
+          ) : (
+            <More code={view.code} canVoid={view.can_void} onVoided={reload}>
+              {view.mine && <button className="link" onClick={() => setEditing(true)}>修改</button>}
+              {view.can_print && <button className="link" onClick={() => setReprint(true)}>重打标签</button>}
+            </More>
           )}
-          {!carrying && <button className="primary" onClick={carry}>{s.status === "stored" ? "换个盒子" : "放回盒子"}</button>}
-        </div>
+          {!reprint && view.mine && (
+            <div className="box-bar">
+              {s.status === "stored" && (
+                <button className={confirm ? "danger strong" : "danger"} onClick={remove}>{confirm ? "确认取出" : "取出"}</button>
+              )}
+              {!carrying && <button className="primary" onClick={carry}>{s.status === "stored" ? "换个盒子" : "放回盒子"}</button>}
+            </div>
+          )}
+        </>
       )}
     </>
   );
@@ -451,6 +600,7 @@ function ReagentBind({ preset, onSubmit, onCancel }: { preset: string; onSubmit:
   const [newKind, setNewKind] = useState("homemade");
   const [at, setAt] = useState("");
   const [expires, setExpires] = useState("");
+  const [aliquotNote, setAliquotNote] = useState("");
   const purchases = usePurchases(q, !pick);
   useEffect(() => {
     if (pick) return;
@@ -506,13 +656,14 @@ function ReagentBind({ preset, onSubmit, onCancel }: { preset: string; onSubmit:
         e.preventDefault();
         onSubmit({
           ...("product_id" in pick ? { product_id: pick.product_id } : { product: pick.product, material_id: pick.material_id }),
-          received_at: at ? new Date(at).toISOString() : "", expires_on: expires,
+          received_at: at ? new Date(at).toISOString() : "", expires_on: expires, aliquot_note: aliquotNote,
         });
       }}
     >
       <Head title={name} sub={"product" in pick ? `新建品种 · ${KIND_LABEL[pick.product.kind]}` : undefined} />
       <label className="field">入库 / 配制时间<input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} /></label>
       <label className="field">有效期<input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} /></label>
+      <label className="field">分装规格 / 备注<input value={aliquotNote} onChange={(e) => setAliquotNote(e.target.value)} placeholder="可空，如 50µL/管" /></label>
       <div className="box-bar">
         <button type="button" onClick={() => setPick(null)}>返回</button>
         <button className="primary">保存</button>
@@ -567,7 +718,7 @@ function ReagentView({ view, reload, carryHint }: { view: View; reload: () => vo
       <Kv
         rows={[
           [p.kind === "homemade" ? "配制" : "入库", `${fmtTime(i.received_at)}${i.operator ? ` · ${i.operator}` : ""}`],
-          ["有效期", i.expires_on], ["开封", i.opened_on], ["位置", i.place], ["存放", comp?.storage || p.storage], ["备注", p.remarks],
+          ["分装/备注", i.aliquot_note], ["有效期", i.expires_on], ["开封", i.opened_on], ["位置", i.place], ["存放", comp?.storage || p.storage], ["备注", p.remarks],
         ]}
       />
       {!!view.components?.length && (
@@ -576,7 +727,7 @@ function ReagentView({ view, reload, carryHint }: { view: View; reload: () => vo
           <ul className="kv">
             {view.components.map((c) => (
               <li key={c.id} style={c.id === view.component_id ? { background: "var(--primary-soft)" } : undefined}>
-                <span>{c.code || c.name}</span><span>{[c.code ? c.name : "", c.storage].filter(Boolean).join(" · ")}</span>
+                <span>{c.code || c.name}</span><span>{[c.code ? c.name : "", c.storage, c.place].filter(Boolean).join(" · ")}</span>
               </li>
             ))}
           </ul>

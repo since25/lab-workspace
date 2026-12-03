@@ -23,19 +23,38 @@ export async function clearPendingPlace(userId: number) {
   await query("DELETE FROM qr_pending_place WHERE user_id = $1", [userId]);
 }
 
-type Pending = { code: string; kind: "freezer_sample" | "reagent_item"; target_id: number; name: string; container_id: number | null; status: string };
+type Pending = {
+  code: string;
+  kind: "freezer_sample" | "reagent_item";
+  target_id: number;
+  component_id: number | null;
+  name: string;
+  container_id: number | null;
+  status: string;
+};
 
 // 当前待放入的物品（过期、码已作废、物品不再归本人时视为没有）。
-// 冰箱样品只能放自己的；试剂实物是公用的，激活它的人都能放
+// 冰箱样品只能放自己的；试剂实物（及组分管）是公用的，激活它的人都能放
 export async function getPendingPlace(c: Db | null, userId: number, lock = false): Promise<Pending | null> {
-  const sql = `SELECT p.code, q.target_kind AS kind, q.target_id,
-            coalesce(s.name, rp.name) AS name, coalesce(s.container_id, ri.container_id) AS container_id,
+  const sql = `SELECT p.code, q.target_kind AS kind, q.target_id, q.component_id,
+            CASE
+              WHEN q.target_kind = 'reagent_item' AND q.component_id IS NOT NULL AND rc.id IS NOT NULL
+                THEN rp.name || ' · ' || coalesce(nullif(rc.code, ''), rc.name)
+              ELSE coalesce(s.name, rp.name)
+            END AS name,
+            CASE
+              WHEN q.target_kind = 'reagent_item' AND q.component_id IS NOT NULL
+                THEN ric.container_id
+              ELSE coalesce(s.container_id, ri.container_id)
+            END AS container_id,
             coalesce(s.status, ri.status) AS status
        FROM qr_pending_place p
        JOIN qr_codes q ON q.code = p.code AND q.status = 'bound'
        LEFT JOIN freezer_samples s ON q.target_kind = 'freezer_sample' AND s.id = q.target_id AND s.owner_id = p.user_id
        LEFT JOIN reagent_items ri ON q.target_kind = 'reagent_item' AND ri.id = q.target_id
        LEFT JOIN reagent_products rp ON rp.id = ri.product_id
+       LEFT JOIN reagent_components rc ON q.target_kind = 'reagent_item' AND rc.id = q.component_id
+       LEFT JOIN reagent_item_components ric ON q.target_kind = 'reagent_item' AND ric.item_id = ri.id AND ric.component_id = q.component_id
       WHERE p.user_id = $1 AND p.expires_at > now() AND (s.id IS NOT NULL OR ri.id IS NOT NULL)`;
   const rows = c ? (await c.query<Pending>(sql, [userId])).rows : await query<Pending>(sql, [userId]);
   const row = rows[0] ?? null;
@@ -55,7 +74,15 @@ export async function placeInto(c: PoolClient, user: SessionUser, containerId: n
   if (!p) throw new HttpError(409, "没有待放入的物品，或已超过 10 分钟");
   const { container, warning } = await resolveTargetContainer(c, user, { container_id: containerId }, req);
   const to = formatLocation(container as unknown as ContainerPos);
-  if (p.kind === "reagent_item") {
+  if (p.kind === "reagent_item" && p.component_id) {
+    await c.query(
+      `INSERT INTO reagent_item_components(item_id, component_id, container_id, updated_at)
+       VALUES ($1, $2, $3, now())
+       ON CONFLICT (item_id, component_id) DO UPDATE SET container_id = EXCLUDED.container_id, updated_at = now()`,
+      [p.target_id, p.component_id, container.id]
+    );
+    await audit(user.id, "reagent_item.move", "reagent_item", p.target_id, { name: p.name, component_id: p.component_id, to, via: "qr", input: "place" }, req, c);
+  } else if (p.kind === "reagent_item") {
     await c.query("UPDATE reagent_items SET container_id = $2, updated_at = now() WHERE id = $1", [p.target_id, container.id]);
     await audit(user.id, "reagent_item.move", "reagent_item", p.target_id, { name: p.name, to, via: "qr", input: "place" }, req, c);
   } else {

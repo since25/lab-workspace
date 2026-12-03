@@ -14,7 +14,17 @@ const DEFAULT_COLUMNS: DraftColumn[] = [
   { name: "备注", type: "text", optionsText: "" },
 ];
 
-type TabKey = "all" | "mine" | "shared";
+const TEMP_MARKER = "[临时视图]";
+const TEMP_SAMPLE_COLUMNS: DraftColumn[] = [
+  { name: "样品名", type: "text", optionsText: "" },
+  { name: "浓度(ng/µL)", type: "number", optionsText: "" },
+  { name: "体积(µL)", type: "number", optionsText: "" },
+  { name: "总量", type: "text", optionsText: "" },
+  { name: "项目号", type: "text", optionsText: "" },
+  { name: "备注", type: "text", optionsText: "" },
+];
+
+type TabKey = "all" | "mine" | "shared" | "temp";
 
 function fmtTime(iso: string) {
   const d = new Date(iso);
@@ -47,6 +57,7 @@ export default function SheetsListPage() {
   const [importVis, setImportVis] = useState<SheetVisibility>("private");
   const [importing, setImporting] = useState(false);
   const [importErr, setImportErr] = useState("");
+  const [creatingTemp, setCreatingTemp] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -84,10 +95,32 @@ export default function SheetsListPage() {
     return items.filter((item) => {
       if (tab === "mine" && meId !== null && item.owner_id !== meId) return false;
       if (tab === "shared" && item.visibility === "private") return false;
+      if (tab === "temp" && !item.description.startsWith(TEMP_MARKER)) return false;
       if (kw && !`${item.name} ${item.description} ${item.owner_name}`.toLowerCase().includes(kw)) return false;
       return true;
     });
   }, [items, tab, q, meId]);
+
+  async function handleCreateTemp() {
+    setError("");
+    setCreatingTemp(true);
+    try {
+      const today = new Date().toLocaleDateString("sv-SE").slice(5);
+      const res = await api<{ item: SheetMeta }>("/api/v1/sheets", {
+        method: "POST",
+        body: JSON.stringify({
+          name: `临时测样 ${today}`,
+          description: `${TEMP_MARKER} 支持多行粘贴、自动算总量、勾选直接存入冰箱或打印标签`,
+          visibility: "private",
+          columns: fromDraftColumns(TEMP_SAMPLE_COLUMNS),
+        }),
+      });
+      router.push(`/sheets/${res.item.id}`);
+    } catch (e) {
+      setError(errText(e));
+      setCreatingTemp(false);
+    }
+  }
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -150,6 +183,7 @@ export default function SheetsListPage() {
 
   const mineCount = meId === null ? 0 : items.filter((i) => i.owner_id === meId).length;
   const sharedCount = items.filter((i) => i.visibility !== "private").length;
+  const tempCount = items.filter((i) => i.description.startsWith(TEMP_MARKER)).length;
 
   return (
     <>
@@ -164,6 +198,9 @@ export default function SheetsListPage() {
         <button type="button" className={tab === "shared" ? "active" : ""} onClick={() => setTab("shared")}>
           全员共享<span className="count">{sharedCount}</span>
         </button>
+        <button type="button" className={tab === "temp" ? "active" : ""} onClick={() => setTab("temp")}>
+          临时测样<span className="count">{tempCount}</span>
+        </button>
       </div>
 
       <div className="toolbar">
@@ -175,6 +212,9 @@ export default function SheetsListPage() {
           style={{ minWidth: 240 }}
         />
         <span className="spacer" />
+        <button type="button" disabled={creatingTemp} onClick={handleCreateTemp}>
+          {creatingTemp ? "创建中…" : "+ 临时测样视图"}
+        </button>
         <button
           type="button"
           onClick={() => {

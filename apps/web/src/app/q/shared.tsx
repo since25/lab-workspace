@@ -53,8 +53,8 @@ export function SimulatedLabels({ images }: { images?: string[] }) {
 type Printer = { id: number; name: string; is_default: boolean };
 const LAST_PRINTER = "qr-last-printer";
 
-// 重打本码标签：选打印机（默认上次用的）和张数
-export function Reprint({ code, onClose }: { code: string; onClose: () => void }) {
+// 重打本码标签或批量重打所选样品标签：选打印机（默认上次用的）和张数
+export function Reprint({ code, sampleIds, onClose }: { code?: string; sampleIds?: number[]; onClose: () => void }) {
   const [printers, setPrinters] = useState<Printer[] | null>(null);
   const [printer, setPrinter] = useState("");
   const [copies, setCopies] = useState(1);
@@ -62,6 +62,7 @@ export function Reprint({ code, onClose }: { code: string; onClose: () => void }
   const [msg, setMsg] = useState("");
   const [images, setImages] = useState<string[]>();
   const [error, setError] = useState("");
+  const isBatch = Boolean(sampleIds?.length);
 
   useEffect(() => {
     api<{ printers: Printer[] }>("/api/v1/label-print/printers").then(
@@ -79,9 +80,18 @@ export function Reprint({ code, onClose }: { code: string; onClose: () => void }
     setBusy(true);
     setError("");
     try {
-      const r = await api<{ simulated?: boolean; images?: string[] }>(`/api/v1/qr/${code}/print`, { method: "POST", body: JSON.stringify({ printer_id: Number(printer), copies }) });
+      const r = isBatch
+        ? await api<{ count?: number; simulated?: boolean; images?: string[] }>("/api/v1/qr/samples/print", {
+            method: "POST",
+            body: JSON.stringify({ ids: sampleIds, printer_id: Number(printer), copies }),
+          })
+        : await api<{ simulated?: boolean; images?: string[] }>(`/api/v1/qr/${code}/print`, {
+            method: "POST",
+            body: JSON.stringify({ printer_id: Number(printer), copies }),
+          });
       window.localStorage.setItem(LAST_PRINTER, printer);
-      setMsg(r.simulated ? `模拟打印 ${copies} 张，未出纸` : `已发送 ${copies} 张`);
+      const countText = isBatch ? `${sampleIds!.length} 个样品（各 ${copies} 份）` : `${copies} 张`;
+      setMsg(r.simulated ? `模拟打印 ${countText}，未出纸` : `已发送 ${countText}`);
       setImages(r.images);
     } catch (e) {
       setError(errText(e));
@@ -91,7 +101,8 @@ export function Reprint({ code, onClose }: { code: string; onClose: () => void }
   }
 
   return (
-    <div className="panel box-entry">
+    <div className="panel box-entry" style={{ marginBottom: 12 }}>
+      <strong>{isBatch ? `重打所选 ${sampleIds!.length} 管样品标签` : "重打本码标签"}</strong>
       {printers && !printers.length && <p className="muted">没有可用的打印机</p>}
       {printers && printers.length > 0 && (
         <>
@@ -99,7 +110,7 @@ export function Reprint({ code, onClose }: { code: string; onClose: () => void }
             {printers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <label className="field">
-            张数
+            {isBatch ? "每管份数" : "张数"}
             <input type="number" min={1} max={20} value={copies} onChange={(e) => setCopies(Math.max(1, Math.min(20, Number(e.target.value) || 1)))} />
           </label>
         </>
@@ -109,7 +120,7 @@ export function Reprint({ code, onClose }: { code: string; onClose: () => void }
       <SimulatedLabels images={images} />
       <div className="box-bar">
         <button onClick={onClose}>关闭</button>
-        <button className="primary" onClick={print} disabled={busy || !printer}>{busy ? "发送中…" : "打印"}</button>
+        <button className="primary" onClick={print} disabled={busy || !printer || (!isBatch && !code)}>{busy ? "发送中…" : "打印"}</button>
       </div>
     </div>
   );

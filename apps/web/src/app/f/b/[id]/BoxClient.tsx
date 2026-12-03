@@ -22,6 +22,7 @@ interface BoxSample {
 interface BoxReagent {
   id: number;
   product_id: number;
+  component_id?: number | null;
   name: string;
   brand: string;
   catalog_no: string;
@@ -62,7 +63,12 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [mode, setMode] = useState<"list" | "store" | "move">("list");
   const [busy, setBusy] = useState(false);
-  const [reprint, setReprint] = useState(false);
+  const [reprintMode, setReprintMode] = useState<null | "box" | "samples">(null);
+
+  function openReprint(kind: "box" | "samples") {
+    setReprintMode(kind);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   const load = useCallback(
     () =>
@@ -142,7 +148,10 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
       {data.pending_place && mode === "list" && (
         <PlaceBanner name={data.pending_place.name} containerId={ct.id} onDone={(text) => done(text)} onSkip={load} />
       )}
-      {reprint && code && <Reprint code={code} onClose={() => setReprint(false)} />}
+      {reprintMode === "box" && code && <Reprint code={code} onClose={() => setReprintMode(null)} />}
+      {reprintMode === "samples" && selected.size > 0 && (
+        <Reprint sampleIds={[...selected]} onClose={() => setReprintMode(null)} />
+      )}
 
       {mode === "store" && (
         <QuickEntry boxId={ct.id} ocr={data.ocr} ocrStatus={data.ocr_status} onCancel={() => setMode("list")} onDone={(n) => done(`已存入 ${n} 管`)} />
@@ -195,7 +204,7 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
                   <h3 style={{ margin: "16px 0 8px", fontSize: "0.95rem" }}>盒内试剂（{data.reagents.length}）</h3>
                   <ul className="box-list">
                     {data.reagents.map((r) => (
-                      <li key={`rg-${r.id}`} className="locked">
+                      <li key={`rg-${r.id}-${r.component_id ?? 0}`} className="locked">
                         <div style={{ flex: 1 }}>
                           <div className="box-name">
                             <Link href={`/reagents/${r.product_id}`}>{r.name}</Link>{" "}
@@ -213,7 +222,7 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
             </>
           )}
 
-          {(selected.size > 0 || data.can_store || data.can_print) && (
+          {!reprintMode && (selected.size > 0 || data.can_store || data.can_print) && (
             <div className="box-bar">
               {selected.size > 0 ? (
                 <>
@@ -223,6 +232,11 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
                   <button disabled={busy} onClick={() => setMode("move")}>
                     转移 {selected.size} 管
                   </button>
+                  {data.can_print && (
+                    <button disabled={busy} onClick={() => openReprint("samples")}>
+                      重打标签
+                    </button>
+                  )}
                 </>
               ) : (
                 <>
@@ -233,7 +247,7 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
                   )}
                   {data.can_print &&
                     (code ? (
-                      <button onClick={() => setReprint(true)}>重打标签</button>
+                      <button onClick={() => openReprint("box")}>重打标签</button>
                     ) : (
                       <a className="button" href={`/label-print?source=freezer_box&id=${ct.id}`}>
                         打印标签

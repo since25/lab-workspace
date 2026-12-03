@@ -261,7 +261,7 @@ function RackGrid({ rack, boxes, canUse, moving, selectedId, onEmpty, onBox }: {
 
 // 选中盒子/框后的详情：样品清单 + 盒内试剂 + 操作
 interface BoxReagentRow {
-  id: number; product_id: number; name: string; brand: string; catalog_no: string; spec: string;
+  id: number; product_id: number; component_id?: number | null; name: string; brand: string; catalog_no: string; spec: string;
   status: string; expires_on: string | null; opened_on: string | null; operator_name: string | null;
 }
 
@@ -336,7 +336,7 @@ function ContainerPanel({ c, userId, isAdmin, readOnly, onStore, onEdit, onMove,
                   <thead><tr><th>试剂名称</th><th>品牌 / 货号</th><th>规格</th><th>状态</th><th>有效期</th><th>经手人</th></tr></thead>
                   <tbody>
                     {reagents.map((r) => (
-                      <tr key={r.id}>
+                      <tr key={`${r.id}-${r.component_id ?? 0}`}>
                         <td className="text-col"><Link href={`/reagents/${r.product_id}`}>{r.name}</Link></td>
                         <td>{[r.brand, r.catalog_no].filter(Boolean).join(" · ")}</td>
                         <td>{r.spec}</td>

@@ -41,7 +41,9 @@ import { DEVICE_COOKIE, SESSION_COOKIE, createSession, getScanUser, issueDeviceT
 import { storeFile } from "./reagents";
 import { GET as listContainers, POST as createContainer } from "../app/api/v1/freezer/containers/route";
 import { GET as listFreezers } from "../app/api/v1/freezer/freezers/route";
+import { GET as listRacks } from "../app/api/v1/freezer/racks/route";
 import { GET as listSamples } from "../app/api/v1/freezer/samples/route";
+import { PATCH as patchSample } from "../app/api/v1/freezer/samples/[id]/route";
 import { GET as scanBox } from "../app/api/v1/freezer/containers/[id]/scan/route";
 import { GET as listReagents, POST as createReagent } from "../app/api/v1/reagents/route";
 import { GET as matchPurchases } from "../app/api/v1/reagents/purchases/route";
@@ -64,6 +66,7 @@ beforeAll(async () => {
       (1, 'scan-user', '扫码员', 'x', 'member', true, true);
     INSERT INTO freezers(id, name, temperature) VALUES (1, '-80 测试冰箱', '-80');
     INSERT INTO freezer_containers(id, owner_id, freezer_id, kind, name, shelf_no) VALUES (10, 1, 1, 'box', '测试盒', 1);
+    INSERT INTO freezer_samples(id, owner_id, container_id, name) VALUES (10, 1, 10, '扫码样本');
     INSERT INTO material_items(id, material_code, item_name, brand, spec_model, requester) VALUES
       (1, 'MAT-1', '测试缓冲液', '诺唯赞', '500mL', '扫码员');
     INSERT INTO reagent_products(id, name, kind, brand, catalog_no, created_by) VALUES (1, '测试试剂', 'commercial', '诺唯赞', 'R001', 1);
@@ -112,12 +115,14 @@ describe("requireScanUser 设备凭证边界集成测试", () => {
     const scanCalls: Array<() => Promise<Response>> = [
       () => listContainers(new Request("http://localhost/api/v1/freezer/containers")),
       () => listFreezers(),
+      () => listRacks(new Request("http://localhost/api/v1/freezer/racks?freezer=1")),
       () => listReagents(new Request("http://localhost/api/v1/reagents?q=测试")),
       () => matchPurchases(new Request("http://localhost/api/v1/reagents/purchases?q=测试")),
       () => downloadAttachment(new Request("http://localhost/x"), { params: Promise.resolve({ id: String(attachmentId) }) }),
       () => listPrinters(),
       () => scanBox(new Request("http://localhost/x"), { params: Promise.resolve({ id: "10" }) }),
       () => viewQr(new Request("http://localhost/x"), { params: Promise.resolve({ code: "SC2222A" }) }),
+      () => patchSample(new Request("http://localhost/x", { method: "PATCH", body: JSON.stringify({ remarks: "90ng/µL" }) }), { params: Promise.resolve({ id: "10" }) }),
       () => searchQr(new Request("http://localhost/api/v1/qr/search?kind=freezer_sample&q=测试")),
       () => searchQr(new Request("http://localhost/api/v1/qr/search?kind=cell_batch&q=测试")),
     ];

@@ -38,8 +38,10 @@ import { GET as download, DELETE as removeAttachment } from "../app/api/v1/reage
 import { GET as purchases } from "../app/api/v1/reagents/purchases/route";
 import { GET as view } from "../app/api/v1/qr/[code]/route";
 import { POST as bind } from "../app/api/v1/qr/[code]/bind/route";
+import { POST as carry } from "../app/api/v1/qr/[code]/carry/route";
 import { POST as place } from "../app/api/v1/qr/place/route";
 import { GET as boxScan } from "../app/api/v1/freezer/containers/[id]/scan/route";
+import { DELETE as deleteContainer } from "../app/api/v1/freezer/containers/[id]/route";
 
 const base = { username: "", freezer_view_all: false, label_print_enabled: true, via: "session", device_id: null, password_at: null };
 const alice = { ...base, id: 1, display_name: "成员甲", role: "member" };
@@ -248,5 +250,71 @@ describe("扫码登记试剂（一瓶一码）与扫盒子码放入", () => {
     const completeOnly = await listSourceItems(dbFn, "cells", new URLSearchParams({ hide_pending: "1" }), alice as never);
     expect(completeOnly.items.some((x) => x.cell_name === "待补录细胞")).toBe(false);
     expect(completeOnly.items.some((x) => x.cell_name === "完整细胞")).toBe(true);
+  });
+  it("P1：按 id 查询采购记录及试剂分装规格备注（aliquot_note）透传", async () => {
+    const pRes = await json(await purchases(new Request("http://localhost/x?id=2")));
+    expect(pRes.status).toBe(200);
+    expect(pRes.body.item).toMatchObject({ id: 2, item_name: "示例试剂盒", material_code: "M-002" });
+
+    const [{ id: prodId }] = (await pg.query<{ id: number }>("SELECT id FROM reagent_products WHERE name = '示例试剂盒'")).rows;
+    const sRes = await json(await stockIn(req({ count: 2, material_id: 2, aliquot_note: "50µL/管 · 批号A" }), idCtx(prodId)));
+    expect(sRes.status).toBe(201);
+    const d = (await json(await detail(req(undefined, "GET"), idCtx(prodId)))).body;
+    expect(d.items[0].aliquot_note).toBe("50µL/管 · 批号A");
+  });
+  it("P2：跨温区拆分试剂盒组分支持独立存放位置，不覆盖整盒位置且删盒受保护", async () => {
+    await pg.query("INSERT INTO freezers(id, name, temperature) VALUES (2, '-20 冰箱', '-20') ON CONFLICT DO NOTHING");
+    await pg.query("INSERT INTO freezer_containers(id, owner_id, freezer_id, kind, name, shelf_no) VALUES (32, 1, 2, 'box', '酶冻存盒', 1) ON CONFLICT DO NOTHING");
+    await pg.query("INSERT INTO label_printers(id, printer_key, name, enabled) VALUES (1, 'simulate', '模拟打印机', true) ON CONFLICT DO NOTHING");
+
+    const cRes = await json(await create(req({
+      name: "跨温区试剂盒",
+      catalog_no: "SPLIT-01",
+      components: [
+        { code: "SP-A", name: "4℃缓冲液", storage: "4℃" },
+        { code: "SP-B", name: "-20℃酶", storage: "-20℃" },
+      ],
+    })));
+    expect(cRes.status).toBe(201);
+    const d0 = (await json(await detail(req(undefined, "GET"), idCtx(cRes.body.id)))).body;
+    const compA = d0.components[0];
+    const compB = d0.components[1];
+
+    const sRes = await json(await stockIn(req({ count: 1, container_id: 31 }), idCtx(cRes.body.id)));
+    expect(sRes.status).toBe(201);
+    const itemId = sRes.body.ids[0];
+
+    vi.stubEnv("LAB_PUBLIC_URL", "http://10.0.0.1:3000");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ simulated: true, images: ["b64"] }), { status: 200 })));
+    await printItem(req({ printer_id: 1, item: false, component_ids: [compA.id, compB.id] }), idCtx(itemId));
+    const codes = (await pg.query<{ code: string; component_id: number }>(
+      "SELECT code, component_id FROM qr_codes WHERE target_kind = 'reagent_item' AND target_id = $1 AND component_id IS NOT NULL",
+      [itemId]
+    )).rows;
+    const codeA = codes.find((c) => c.component_id === compA.id)!.code;
+    const codeB = codes.find((c) => c.component_id === compB.id)!.code;
+
+    // 把组分 B 扫进 -20℃ 盒子（32），整盒（31）不被覆盖
+    expect((await carry(req({}), codeCtx(codeB))).status).toBe(200);
+    expect((await json(await boxScan(req(undefined, "GET"), idCtx(32)))).body.pending_place).toEqual({ name: "跨温区试剂盒 · SP-B" });
+    expect((await place(req({ container_id: 32 }))).status).toBe(200);
+
+    const viewA = (await json(await view(req(undefined, "GET"), codeCtx(codeA)))).body;
+    const viewB = (await json(await view(req(undefined, "GET"), codeCtx(codeB)))).body;
+    expect(viewA.item.place).toContain("试剂盒子");
+    expect(viewB.item.place).toContain("酶冻存盒");
+    expect(viewA.components.find((c: { id: number }) => c.id === compB.id).place).toContain("酶冻存盒");
+
+    const box32 = (await json(await boxScan(req(undefined, "GET"), idCtx(32)))).body;
+    expect(box32.reagents.some((r: { name: string }) => r.name === "跨温区试剂盒 · SP-B")).toBe(true);
+
+    const d1 = (await json(await detail(req(undefined, "GET"), idCtx(cRes.body.id)))).body;
+    expect(d1.items[0].component_places).toHaveLength(1);
+    expect(d1.items[0].component_places[0].place).toContain("酶冻存盒");
+
+    // 盒内有未用完组分时禁止删盒，标记用完后允许删除
+    expect((await deleteContainer(req(undefined, "DELETE"), idCtx(32))).status).toBe(409);
+    await patchItem(req({ status: "used_up" }, "PATCH"), idCtx(itemId));
+    expect((await deleteContainer(req(undefined, "DELETE"), idCtx(32))).status).toBe(200);
   });
 });

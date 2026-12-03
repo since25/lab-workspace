@@ -1,23 +1,48 @@
 import { audit } from "@/lib/audit";
-import { requireUser } from "@/lib/auth";
+import { requireScanUser, requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { checkRackOwner, parseRackInput } from "@/lib/freezer-server";
 import { HttpError, handle, ok, readJson, str } from "@/lib/http";
 
-// 某台冰箱的架子：所有登录用户可看位置、分配给谁、用了几个盒位（不含盒子内容）；增改删仅管理员
+// 某台冰箱的架子：扫码与桌面登录用户可看位置、分配给谁、用了几个盒位（仅本人架子附带已占格位盒名）；增改删仅管理员
 export const GET = handle(async (req: Request) => {
-  await requireUser();
+  const user = await requireScanUser();
   const freezer = Number(str(new URL(req.url).searchParams.get("freezer")));
   if (!freezer) throw new HttpError(400, "请指定冰箱");
-  const racks = await query(
-    `SELECT r.id, r.freezer_id, r.shelf_no, r.position, r.owner_id, u.display_name AS owner_name, r.tiers, r.depth, r.remarks,
-            (SELECT count(*)::int FROM freezer_containers ct
-              WHERE ct.freezer_id = r.freezer_id AND ct.shelf_no = r.shelf_no AND ct.rack_no = r.position AND ct.tier_no IS NOT NULL) AS used
-       FROM freezer_racks r LEFT JOIN users u ON u.id = r.owner_id
-      WHERE r.freezer_id = $1 ORDER BY r.shelf_no, r.position`,
-    [freezer]
-  );
-  return ok({ racks });
+  const [racks, ownSlots] = await Promise.all([
+    query<{
+      id: number; freezer_id: number; shelf_no: number; position: number;
+      owner_id: number | null; owner_name: string | null; tiers: number; depth: number; remarks: string; used: number;
+    }>(
+      `SELECT r.id, r.freezer_id, r.shelf_no, r.position, r.owner_id, u.display_name AS owner_name, r.tiers, r.depth, r.remarks,
+              (SELECT count(*)::int FROM freezer_containers ct
+                WHERE ct.freezer_id = r.freezer_id AND ct.shelf_no = r.shelf_no AND ct.rack_no = r.position AND ct.tier_no IS NOT NULL) AS used
+         FROM freezer_racks r LEFT JOIN users u ON u.id = r.owner_id
+        WHERE r.freezer_id = $1 ORDER BY r.shelf_no, r.position`,
+      [freezer]
+    ),
+    query<{ id: number; shelf_no: number; rack_no: number; tier_no: number; depth_no: number; name: string }>(
+      `SELECT ct.id, ct.shelf_no, ct.rack_no, ct.tier_no, ct.depth_no, ct.name
+         FROM freezer_containers ct
+         JOIN freezer_racks r
+           ON r.freezer_id = ct.freezer_id AND r.shelf_no = ct.shelf_no AND r.position = ct.rack_no
+        WHERE ct.freezer_id = $1 AND r.owner_id = $2 AND ct.tier_no IS NOT NULL AND ct.depth_no IS NOT NULL
+        ORDER BY ct.tier_no, ct.depth_no`,
+      [freezer, user.id]
+    ),
+  ]);
+  const slotMap = new Map<string, { id: number; tier_no: number; depth_no: number; name: string }[]>();
+  for (const s of ownSlots) {
+    const k = `${s.shelf_no}:${s.rack_no}`;
+    const list = slotMap.get(k) ?? [];
+    list.push({ id: s.id, tier_no: s.tier_no, depth_no: s.depth_no, name: s.name });
+    slotMap.set(k, list);
+  }
+  const enrichedRacks = racks.map((r) => ({
+    ...r,
+    slots: r.owner_id === user.id ? (slotMap.get(`${r.shelf_no}:${r.position}`) ?? []) : [],
+  }));
+  return ok({ racks: enrichedRacks, user_id: user.id });
 });
 
 // 放置架子：{freezer_id, shelf_no, position, owner_id?, tiers?, depth?, remarks?}

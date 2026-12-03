@@ -8,6 +8,7 @@ import { CONTAINER_WORD, KIND_LABELS, SAMPLE_LABELS, TEMPERATURES, formatLocatio
 import Combobox from "../Combobox";
 import { STATUS_LABEL } from "../reagents/shared";
 import FreezerMap from "./FreezerMap";
+import RackSlotPicker from "./RackSlotPicker";
 import {
   type Container, type ContainerForm, EMPTY_CONTAINER, type Freezer, type Rack, type Sample,
   containerForm, containerLabel, hasLayout, sampleLocation,
@@ -36,7 +37,7 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
   const [owner, setOwner] = useState("");
   const [filter, setFilter] = useState({ q: "", status: "stored", container: "" });
   const [samples, setSamples] = useState<Sample[]>([]);
-  const [boxReagentsData, setBoxReagentsData] = useState<{ container: string; rows: { id: number; product_id: number; name: string; brand: string; catalog_no: string; spec: string; status: string; expires_on: string | null; operator_name: string | null }[] } | null>(null);
+  const [boxReagentsData, setBoxReagentsData] = useState<{ container: string; rows: { id: number; product_id: number; component_id?: number | null; name: string; brand: string; catalog_no: string; spec: string; status: string; expires_on: string | null; operator_name: string | null }[] } | null>(null);
   const boxReagents = filter.container && boxReagentsData?.container === filter.container ? boxReagentsData.rows : [];
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [containers, setContainers] = useState<Container[]>([]);
@@ -338,7 +339,7 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
                   <thead><tr><th>试剂名称</th><th>品牌 / 货号</th><th>规格</th><th>状态</th><th>有效期</th><th>经手人</th></tr></thead>
                   <tbody>
                     {boxReagents.map((r) => (
-                      <tr key={r.id}>
+                      <tr key={`${r.id}-${r.component_id ?? 0}`}>
                         <td className="text-col"><Link href={`/reagents/${r.product_id}`}>{r.name}</Link></td>
                         <td>{[r.brand, r.catalog_no].filter(Boolean).join(" · ")}</td>
                         <td>{r.spec}</td>
@@ -420,13 +421,16 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
 
 // ---------- 盒子/框表单 ----------
 
-function ContainerFields({ form, setForm, freezers, isAdmin, fixedPlace }: {
+function ContainerFields({ form, setForm, freezers, isAdmin, fixedPlace, editId }: {
   form: ContainerForm; setForm: (f: ContainerForm) => void; freezers: Freezer[]; isAdmin: boolean;
   // 从布局图点空格新建时，位置已定，只填名称和备注
   fixedPlace?: string;
+  editId?: number;
 }) {
   const set = (k: keyof ContainerForm) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
-  const layout = hasLayout(freezers.find((f) => String(f.id) === form.freezer_id));
+  const selectedFreezer = freezers.find((f) => String(f.id) === form.freezer_id);
+  const layout = hasLayout(selectedFreezer);
+  const useRackPicker = !fixedPlace && layout && form.kind === "box" && !form.is_shared;
   return (
     <div className="form-grid">
       {fixedPlace ? (
@@ -438,7 +442,7 @@ function ContainerFields({ form, setForm, freezers, isAdmin, fixedPlace }: {
             <Combobox
               value={form.freezer_id}
               options={freezers.filter((f) => f.is_active).map((f) => ({ value: String(f.id), label: `${f.name}（${tempLabel(f.temperature)}）` }))}
-              onChange={(v) => setForm({ ...form, freezer_id: v })}
+              onChange={(v) => setForm({ ...form, freezer_id: v, shelf_no: "", rack_no: "", tier_no: "", depth_no: "", slot_no: "" })}
             />
           </label>
           <label className="field">
@@ -456,33 +460,47 @@ function ContainerFields({ form, setForm, freezers, isAdmin, fixedPlace }: {
         <input value={form.name} placeholder="如：张三 质粒盒 1、XX 部门交付试剂 2026-10" onChange={set("name")} />
       </label>
       {!fixedPlace && (
-        <>
-          <label className="field">
-            冰箱第几层
-            <input type="number" min={1} value={form.shelf_no} onChange={set("shelf_no")} />
-          </label>
-          <label className="field">
-            第几个架子（选填）
-            <input type="number" min={1} value={form.rack_no} onChange={set("rack_no")} />
-          </label>
-          {layout ? (
-            <>
-              <label className="field">
-                架内第几层（选填）
-                <input type="number" min={1} value={form.tier_no} onChange={set("tier_no")} />
-              </label>
-              <label className="field">
-                该层第几盒（选填）
-                <input type="number" min={1} value={form.depth_no} onChange={set("depth_no")} />
-              </label>
-            </>
-          ) : (
+        useRackPicker ? (
+          <div className="field wide">
+            存放格位
+            <RackSlotPicker
+              freezerId={form.freezer_id}
+              excludeContainerId={editId}
+              value={{ shelf_no: form.shelf_no, rack_no: form.rack_no, tier_no: form.tier_no, depth_no: form.depth_no }}
+              allowLoose
+              shelfCount={selectedFreezer?.shelf_count}
+              onChange={(next) => setForm({ ...form, ...next, slot_no: "" })}
+            />
+          </div>
+        ) : (
+          <>
             <label className="field">
-              架内第几格（选填）
-              <input type="number" min={1} value={form.slot_no} onChange={set("slot_no")} />
+              冰箱第几层
+              <input type="number" min={1} value={form.shelf_no} onChange={set("shelf_no")} />
             </label>
-          )}
-        </>
+            <label className="field">
+              第几个架子（选填）
+              <input type="number" min={1} value={form.rack_no} onChange={set("rack_no")} />
+            </label>
+            {layout ? (
+              <>
+                <label className="field">
+                  架内第几层（选填）
+                  <input type="number" min={1} value={form.tier_no} onChange={set("tier_no")} />
+                </label>
+                <label className="field">
+                  该层第几盒（选填）
+                  <input type="number" min={1} value={form.depth_no} onChange={set("depth_no")} />
+                </label>
+              </>
+            ) : (
+              <label className="field">
+                架内第几格（选填）
+                <input type="number" min={1} value={form.slot_no} onChange={set("slot_no")} />
+              </label>
+            )}
+          </>
+        )
       )}
       <label className="field wide">
         备注
@@ -534,7 +552,7 @@ function ContainerDialog({ container, freezers, isAdmin, defaultFreezer, onClose
   return (
     <Dialog title={container ? `编辑${CONTAINER_WORD}` : `新建${CONTAINER_WORD}`} onClose={onClose}>
       <p className="muted">{container ? "修改位置后，里面的样品随之一起移动。" : CONTAINER_HINT}</p>
-      <ContainerFields form={form} setForm={setForm} freezers={freezers} isAdmin={isAdmin} />
+      <ContainerFields form={form} setForm={setForm} freezers={freezers} isAdmin={isAdmin} editId={container?.id} />
       {error && <div className="error">{error}</div>}
       <div className="dialog-actions">
         {container && <button className="danger" style={{ marginRight: "auto" }} onClick={remove}>删除</button>}
@@ -616,6 +634,22 @@ function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, 
     }
   }
 
+  async function saveEmptyBox() {
+    if (!preset || !form.name.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const d = await api<{ warning: string }>("/api/v1/freezer/containers", {
+        method: "POST",
+        body: JSON.stringify(form),
+      });
+      onSaved(d.warning || "已放好空盒子。");
+    } catch (e) {
+      setError(errText(e));
+      setBusy(false);
+    }
+  }
+
   return (
     <Dialog title={preset ? "放新盒子并存入样品" : "批量存入"} onClose={onClose} wide>
       <h2 style={{ marginTop: 0 }}>1. {preset ? "给这个盒子起个名字" : `存到哪个${CONTAINER_WORD}`}</h2>
@@ -624,7 +658,7 @@ function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, 
       ) : (
         <TargetPicker mode={mode} setMode={setMode} containerId={containerId} setContainerId={setContainerId} form={form} setForm={setForm} containers={containers} freezers={freezers} isAdmin={isAdmin} />
       )}
-      <h2>2. 样品清单（一行一管）</h2>
+      <h2>2. 样品清单（一行一管{preset ? "，也可先仅放空盒" : ""}）</h2>
       <p className="muted">
         每行依次为：样品信息、项目号、样品类型、备注，可直接从 Excel 复制这几列粘贴；只写样品信息也可以，其余列留空时使用下面的统一填写。
       </p>
@@ -652,6 +686,9 @@ function StoreDialog({ initialContainer, preset, containers, freezers, isAdmin, 
       {error && <div className="error">{error}</div>}
       <div className="dialog-actions">
         <button onClick={onClose}>取消</button>
+        {preset && (
+          <button onClick={saveEmptyBox} disabled={busy || !form.name.trim()}>仅放空盒</button>
+        )}
         <button className="primary" onClick={save} disabled={busy || !rows.length || (!!preset && !form.name.trim())}>存入 {rows.length} 管</button>
       </div>
     </Dialog>

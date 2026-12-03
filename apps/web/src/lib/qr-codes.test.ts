@@ -43,9 +43,11 @@ import { POST as qrLoginCreate } from "../app/api/v1/auth/qr-login/route";
 import { GET as qrLoginInfo, POST as qrLoginAct } from "../app/api/v1/auth/qr-login/[code]/route";
 import { POST as qrLoginClaim } from "../app/api/v1/auth/qr-login/[code]/claim/route";
 import { POST as blankPrint } from "../app/api/v1/qr/blank/route";
+import { POST as sampleBatchPrint } from "../app/api/v1/qr/samples/print/route";
+import { GET as listRacks } from "../app/api/v1/freezer/racks/route";
 import { POST as login } from "../app/api/v1/auth/login/route";
 import { DELETE as deleteContainer } from "../app/api/v1/freezer/containers/[id]/route";
-import { DELETE as deleteSample } from "../app/api/v1/freezer/samples/[id]/route";
+import { DELETE as deleteSample, PATCH as patchSample } from "../app/api/v1/freezer/samples/[id]/route";
 import { DELETE as deleteCell } from "../app/api/v1/cells/[id]/route";
 import { DELETE as deleteReagentItem } from "../app/api/v1/reagents/items/[id]/route";
 
@@ -312,5 +314,82 @@ describe("业务删除联动 qr_codes 自动置 void 与删盒试剂拦截", () 
     await pg.query("UPDATE reagent_items SET status = 'used_up' WHERE id = $1", [itemRow.id]);
     expect((await deleteContainer(new Request("http://x", { method: "DELETE" }), { params: Promise.resolve({ id: "911" }) })).status).toBe(200);
     expect((await json(await view(new Request("http://x"), ctx("DK2222E")))).body).toMatchObject({ status: "void", can_print: false });
+  });
+});
+
+describe("P0 改造：架位图形选格与手机端批量重打样品标签", () => {
+  it("GET /api/v1/freezer/racks 返回本人架子已占格位，不泄露他人架子盒名；支持扫码新建盒子直填 tier_no/depth_no", async () => {
+    await pg.query("UPDATE freezers SET shelf_count = 4, racks_per_shelf = 4 WHERE id = 1");
+    await pg.query(`
+      INSERT INTO freezer_racks(id, freezer_id, shelf_no, position, owner_id, tiers, depth) VALUES
+        (1, 1, 2, 1, 1, 4, 4),
+        (2, 1, 2, 2, 2, 4, 4)
+      ON CONFLICT DO NOTHING
+    `);
+    await pg.query(
+      "INSERT INTO freezer_containers(id, owner_id, freezer_id, kind, name, shelf_no, rack_no, tier_no, depth_no) VALUES (951, 2, 1, 'box', '乙的保密盒', 2, 2, 1, 1)"
+    );
+    await blank("RK2222A");
+    const bRes = await json(
+      await bind(post({ kind: "freezer_box", box: { freezer_id: 1, shelf_no: 2, rack_no: 1, tier_no: 3, depth_no: 2, name: "甲的定位盒" } }), ctx("RK2222A"))
+    );
+    expect(bRes.status).toBe(200);
+
+    const r = await json(await listRacks(new Request("http://localhost/api/v1/freezer/racks?freezer=1")));
+    expect(r.status).toBe(200);
+    expect(r.body.user_id).toBe(1);
+    const rack1 = r.body.racks.find((x: { id: number }) => x.id === 1);
+    const rack2 = r.body.racks.find((x: { id: number }) => x.id === 2);
+    expect(rack1.slots).toEqual([{ id: bRes.body.target_id, tier_no: 3, depth_no: 2, name: "甲的定位盒" }]);
+    expect(rack2.slots).toEqual([]);
+  });
+
+  it("POST /api/v1/qr/samples/print 批量重打所选样品标签，并拦截无权限样品", async () => {
+    await pg.query("INSERT INTO label_printers(id, printer_key, name, enabled) VALUES (1, 'simulate', '模拟打印机', true) ON CONFLICT DO NOTHING");
+    await pg.query("INSERT INTO freezer_samples(id, owner_id, container_id, name) VALUES (961, 1, 11, '甲样本1'), (962, 1, 11, '甲样本2'), (963, 2, 13, '乙样本')");
+    vi.stubEnv("LAB_PUBLIC_URL", "http://10.0.0.1:3000");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ simulated: true, images: ["b64"] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      expect((await sampleBatchPrint(post({ ids: [], printer_id: 1 }))).status).toBe(400);
+      expect((await sampleBatchPrint(post({ ids: [961, 963], printer_id: 1 }))).status).toBe(403);
+      const res = await json(await sampleBatchPrint(post({ ids: [961, 962], printer_id: 1, copies: 2 })));
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ count: 2, copies: 2, simulated: true });
+      const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(sent.rows).toHaveLength(2);
+      expect(sent.rows[0]).toMatchObject({ sample: "甲样本1", qr_small: true });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("P1 改造：空白码新建样品与扫码单管修改备注", () => {
+  it("空白码支持现场新建样品（不选盒先待放入，扫码进盒转为在库），并支持单管修改备注", async () => {
+    await blank("SP2222A", "DNA-1");
+    const created = await json(
+      await bind(post({ kind: "freezer_sample", sample: { name: "DNA-1", project_no: "P26", sample_type: "DNA", remarks: "待测" } }), ctx("SP2222A"))
+    );
+    expect(created.status).toBe(200);
+    const sid = created.body.target_id;
+    expect((await json(await view(new Request("http://x"), ctx("SP2222A")))).body.sample).toMatchObject({
+      id: sid, name: "DNA-1", status: "removed", remarks: "待测",
+    });
+
+    const patched = await json(
+      await patchSample(
+        new Request("http://x", { method: "PATCH", body: JSON.stringify({ remarks: "120ng/µL, 30µL" }) }),
+        { params: Promise.resolve({ id: String(sid) }) }
+      )
+    );
+    expect(patched.status).toBe(200);
+    expect(patched.body.changed).toBe(true);
+
+    await place(post({ container_id: 11 }));
+    expect((await json(await view(new Request("http://x"), ctx("SP2222A")))).body.sample).toMatchObject({
+      status: "stored", remarks: "120ng/µL, 30µL", box_name: "甲的盒子A",
+    });
   });
 });

@@ -32,16 +32,30 @@ export const GET = handle(async (_req: Request, ctx: RouteContext<"/api/v1/freez
     : null;
   const reagents = canSeeSamples(access)
     ? await query<{
-        id: number; product_id: number; name: string; brand: string; catalog_no: string; spec: string;
+        id: number; product_id: number; component_id: number | null; name: string; brand: string; catalog_no: string; spec: string;
         status: string; expires_on: string | null; opened_on: string | null; operator_name: string | null;
       }>(
-        `SELECT i.id, i.product_id, p.name, p.brand, p.catalog_no, p.spec, i.status,
-                i.expires_on::text AS expires_on, i.opened_on::text AS opened_on, u.display_name AS operator_name
-           FROM reagent_items i
-           JOIN reagent_products p ON p.id = i.product_id
-           LEFT JOIN users u ON u.id = i.operator_id
-          WHERE i.container_id = $1 AND i.status IN ('unopened', 'in_use')
-          ORDER BY p.name, i.id`,
+        `SELECT id, product_id, component_id, name, brand, catalog_no, spec, status, expires_on, opened_on, operator_name
+           FROM (
+             SELECT i.id, i.product_id, NULL::int AS component_id, p.name, p.brand, p.catalog_no, p.spec, i.status,
+                    i.expires_on::text AS expires_on, i.opened_on::text AS opened_on, u.display_name AS operator_name
+               FROM reagent_items i
+               JOIN reagent_products p ON p.id = i.product_id
+               LEFT JOIN users u ON u.id = i.operator_id
+              WHERE i.container_id = $1 AND i.status IN ('unopened', 'in_use')
+             UNION ALL
+             SELECT i.id, i.product_id, ric.component_id,
+                    p.name || ' · ' || coalesce(nullif(rc.code, ''), rc.name) AS name,
+                    p.brand, p.catalog_no, p.spec, i.status,
+                    i.expires_on::text AS expires_on, i.opened_on::text AS opened_on, u.display_name AS operator_name
+               FROM reagent_item_components ric
+               JOIN reagent_items i ON i.id = ric.item_id
+               JOIN reagent_products p ON p.id = i.product_id
+               JOIN reagent_components rc ON rc.id = ric.component_id
+               LEFT JOIN users u ON u.id = i.operator_id
+              WHERE ric.container_id = $1 AND i.status IN ('unopened', 'in_use')
+           ) x
+          ORDER BY x.name, x.id, x.component_id NULLS FIRST`,
         [id]
       )
     : null;

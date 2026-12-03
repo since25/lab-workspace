@@ -1,7 +1,7 @@
 import { audit } from "@/lib/audit";
 import { requireScanUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
-import { checkContainerPlace, insertContainer, parseContainerInput } from "@/lib/freezer-server";
+import { checkContainerPlace, insertContainer, parseContainerInput, parseSampleInput } from "@/lib/freezer-server";
 import { HttpError, handle, ok, readJson, str } from "@/lib/http";
 import { canBindBox, getCode, loadBox, loadSample, parseCellEntry } from "@/lib/qr-targets";
 import { setPendingPlace } from "@/lib/qr-place";
@@ -32,8 +32,26 @@ export const POST = handle(async (req: Request, ctx: RouteContext<"/api/v1/qr/[c
       const box = Number.isInteger(targetId) ? await loadBox(targetId, c) : null;
       if (!box || !canBindBox(user, box)) throw new HttpError(404, "盒子不存在或不是你的");
     } else if (kind === "freezer_sample") {
-      const r = Number.isInteger(targetId) ? await loadSample(targetId, c) : null;
-      if (!r || r.sample.owner_id !== user.id) throw new HttpError(404, "样品不存在或不是你的");
+      if (body.sample && typeof body.sample === "object") {
+        const sIn = parseSampleInput(body.sample as Record<string, unknown>, false);
+        const cid = Number((body.sample as Record<string, unknown>).container_id);
+        let containerId: number | null = null;
+        if (Number.isInteger(cid) && cid > 0) {
+          const box = await loadBox(cid, c);
+          if (!box || !canBindBox(user, box)) throw new HttpError(404, "盒子不存在或不是你的");
+          containerId = cid;
+        }
+        const sr = await c.query<{ id: number }>(
+          `INSERT INTO freezer_samples(owner_id, container_id, name, project_no, sample_type, remarks, status, stored_on)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,current_date) RETURNING id`,
+          [user.id, containerId, sIn.name, sIn.project_no ?? "", sIn.sample_type ?? "", sIn.remarks ?? "", containerId ? "stored" : "removed"]
+        );
+        targetId = sr.rows[0].id;
+        await audit(user.id, "freezer_sample.create", "freezer_sample", targetId, { name: sIn.name, container_id: containerId, via: "qr" }, req, c);
+      } else {
+        const r = Number.isInteger(targetId) ? await loadSample(targetId, c) : null;
+        if (!r || r.sample.owner_id !== user.id) throw new HttpError(404, "样品不存在或不是你的");
+      }
     } else if (kind === "cell_batch") {
       if (body.cell && typeof body.cell === "object") {
         const e = parseCellEntry(body.cell as Record<string, unknown>, false);
@@ -70,7 +88,8 @@ export const POST = handle(async (req: Request, ctx: RouteContext<"/api/v1/qr/[c
       "UPDATE qr_codes SET status = 'bound', target_kind = $2, target_id = $3, bound_by = $4, bound_at = now() WHERE code = $1",
       [row.code, kind, targetId, user.id]
     );
-    if (kind === "freezer_sample" || kind === "reagent_item") await setPendingPlace(c, user.id, row.code);
+    const sampleNeedsPlace = kind === "freezer_sample" && !(body.sample && Number((body.sample as Record<string, unknown>).container_id) > 0);
+    if (sampleNeedsPlace || kind === "reagent_item") await setPendingPlace(c, user.id, row.code);
     await audit(user.id, "qr.bind", "qr_code", row.code, { kind, target_id: targetId, via: "qr" }, req, c);
     return { kind, target_id: targetId };
   });

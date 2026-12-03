@@ -23,11 +23,12 @@ export const PATCH = handle(async (req: Request, ctx: RouteContext<"/api/v1/reag
       expires_on: has("expires_on") ? f.expires_on : old.expires_on,
       opened_on: has("opened_on") ? f.opened_on : old.opened_on,
       location: has("location") ? f.location : old.location,
+      aliquot_note: has("aliquot_note") ? f.aliquot_note : old.aliquot_note,
     };
     if (next.status === "in_use" && !next.opened_on) next.opened_on = new Date().toLocaleDateString("sv-SE");
     await c.query(
-      "UPDATE reagent_items SET status=$2, expires_on=$3, opened_on=$4, location=$5, updated_at=now() WHERE id=$1",
-      [id, next.status, next.expires_on, next.opened_on, next.location]
+      "UPDATE reagent_items SET status=$2, expires_on=$3, opened_on=$4, location=$5, aliquot_note=$6, updated_at=now() WHERE id=$1",
+      [id, next.status, next.expires_on, next.opened_on, next.location, next.aliquot_note]
     );
     await audit(user.id, "reagent_item.update", "reagent_item", id,
       { name: old.name, status: [old.status, next.status], ...(body.via === "qr" ? { via: "qr" } : {}) }, req, c);

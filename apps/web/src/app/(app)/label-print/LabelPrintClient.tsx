@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errText } from "@/lib/client";
 import { SimulatedLabels } from "@/app/q/shared";
@@ -187,6 +188,14 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
       if (ids.length) setSelected(new Set(ids));
       /* eslint-enable react-hooks/set-state-in-effect */
       void load(from, 1, 20);
+      return;
+    }
+    if (from === "custom") {
+      const bid = Number(sp.get("batch_id"));
+      setSource("custom");
+      setTemplate("name-detail");
+      if (Number.isSafeInteger(bid) && bid > 0) setSelectedBatchId(bid);
+      void load("custom", 1, 20, "", Number.isSafeInteger(bid) && bid > 0 ? bid : null);
       return;
     }
     void load("materials", 1, 20);
@@ -456,6 +465,12 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
         <h1 style={{ margin: 0 }}>标签打印</h1>
       </div>
       <p className="muted">选择来源与记录，挑模板和字段，预览后提交到本机标签服务。浏览器不直接访问打印服务端口。</p>
+      {source === "cells" && (
+        <div className="notice" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span>新冻存细胞无需先印空白码：可直接一次打印 N 份同码标签，冻存时扫码补录密度与活率。</span>
+          <Link href="/cells" style={{ fontWeight: 600 }}>前往「细胞冻存 → 新建冻存标签」→</Link>
+        </div>
+      )}
       {blankOpen && <BlankCodes printers={printers} printerId={printerId} onClose={() => setBlankOpen(false)} />}
 
       <section className="panel">

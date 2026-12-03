@@ -24,7 +24,8 @@ export const GET = handle(async (req: Request) => {
   const containers = await query(
     `SELECT x.*,
             (SELECT count(*)::int FROM freezer_samples s WHERE s.container_id = x.id AND s.status = 'stored') AS sample_count,
-            (SELECT count(*)::int FROM reagent_items i WHERE i.container_id = x.id AND i.status IN ('unopened', 'in_use')) AS reagent_count
+            (SELECT count(*)::int FROM reagent_items i WHERE i.container_id = x.id AND i.status IN ('unopened', 'in_use'))
+            + (SELECT count(*)::int FROM reagent_item_components ric JOIN reagent_items i ON i.id = ric.item_id WHERE ric.container_id = x.id AND i.status IN ('unopened', 'in_use')) AS reagent_count
        FROM (${CONTAINER_SQL} ${where.length ? "WHERE " + where.join(" AND ") : ""}) x
       ORDER BY x.temperature::int, x.freezer_name, x.shelf_no, x.rack_no NULLS LAST, x.tier_no NULLS LAST, x.depth_no NULLS LAST, x.slot_no NULLS LAST, x.name`,
     params

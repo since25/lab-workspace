@@ -1,13 +1,13 @@
 import { audit } from "@/lib/audit";
-import { requireUser } from "@/lib/auth";
+import { requireScanUser, requireUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { SAMPLE_FIELDS, parseSampleInput } from "@/lib/freezer-server";
 import { HttpError, handle, ok, readJson } from "@/lib/http";
 import { voidQrCodesForTarget } from "@/lib/qr";
 
-// 修改自己样品的信息（位置变化走批量转移接口）
+// 修改自己样品的信息（位置变化走批量转移接口；设备凭证可在扫码页补充备注/浓度）
 export const PATCH = handle(async (req: Request, ctx: RouteContext<"/api/v1/freezer/samples/[id]">) => {
-  const user = await requireUser();
+  const user = await requireScanUser();
   const id = Number((await ctx.params).id);
   const input = parseSampleInput(await readJson(req), true);
   const changed = await withTransaction(async (c) => {
@@ -23,7 +23,7 @@ export const PATCH = handle(async (req: Request, ctx: RouteContext<"/api/v1/free
       `UPDATE freezer_samples SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(", ")}, updated_at = now() WHERE id = $1`,
       [id, ...keys.map((k) => input[k as keyof typeof input])]
     );
-    await audit(user.id, "freezer_sample.update", "freezer_sample", id, { changes }, req, c);
+    await audit(user.id, "freezer_sample.update", "freezer_sample", id, { changes, ...(user.via === "device" ? { via: "qr" } : {}) }, req, c);
     return true;
   });
   return ok({ changed });
