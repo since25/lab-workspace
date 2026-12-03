@@ -39,7 +39,7 @@ V1 功能已开发完成：登录与账号管理、细胞冻存库、冰箱管�
 - `docs/label-print.md`：标签打印的来源、纸张与模板字号、打印流程、设备登记与部署/版本/回滚
 - `apps/web/`：网页与 API（Next.js）
 - `apps/r-engine/`：分析服务（R plumber，算法来自 EditR_wang）
-- `apps/labelprint/`：标签打印服务（Python/Flask，PIL 渲染 + TSPL + win32print 出纸，仅本机 8080，由网页服务代理；与网页同一安装包和版本号）
+- `apps/labelprint/`：标签打印服务（Python/Flask，PIL 渲染 + TSPL/EPL/ZPL + win32print 出纸，仅本机 8080，由网页服务代理；与网页同一安装包和版本号）；`apps/labelprint/node/` 是装在局域网其他电脑上的打印节点（PowerShell，零依赖，把主机出好的指令交给那台电脑的打印机）
 - `apps/mcp-server/`：给 agent 用的 MCP stdio 服务（检索采购/库存、提交库存校对请求）
 - `apps/ocr/`：本机识别服务（Python + RapidOCR，仅本机 8002，由网页服务代理；冰箱盒子页「拍照识别」用，照片不落盘）
 - `examples/`：完全脱敏的导入示例，禁止放入实验室原始表格

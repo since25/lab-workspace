@@ -11,7 +11,7 @@ from datetime import date
 
 from flask import Flask, jsonify, render_template, request
 
-from labelprint import config, epl, profiles, render, tspl
+from labelprint import config, epl, node, profiles, render, tspl, zpl
 from labelprint.model import LabelRow
 from labelprint.sources import tabular
 from labelprint.store import Store
@@ -43,6 +43,23 @@ def _send_for(data: bytes, doc_name: str, printer_name=None):
         return _send_raw(data, doc_name, printer_name)
     except TypeError:
         return _send_raw(data, doc_name)
+
+
+def _status_of(p_cfg, printer_name=None, timeout=3):
+    """接在节点电脑上的打印机问节点，其余问本机打印队列。"""
+    if p_cfg and p_cfg.get("node_url"):
+        return node.status(p_cfg, timeout=timeout)
+    return _status_for(printer_name)
+
+
+def _build_job(p_cfg, images, copies, prof):
+    cs = p_cfg.get("command_set")
+    if cs == "epl":
+        return epl.build_job(images, copies=copies, profile=prof, invert=config.INVERT)
+    if cs == "zpl":
+        return zpl.build_job(images, copies=copies, profile=prof, invert=config.INVERT,
+                             darkness=p_cfg.get("darkness"), speed=p_cfg.get("speed"))
+    return tspl.build_job(images, copies=copies, invert=config.INVERT)
 
 
 def _resolve_printer_name(printer_id):
@@ -131,7 +148,8 @@ def create_app():
         # 状态查询本身失败（如本机没装 pywin32）也不能让页面崩，统一转成中文提示
         # version 与工作台同一个 app\VERSION，安装脚本据此确认两端是同一版本
         try:
-            return jsonify({**_status_for(_resolve_printer_name(printer_id)), "version": config.VERSION})
+            p_cfg = config.get_printer_config(printer_id) if printer_id else None
+            return jsonify({**_status_of(p_cfg, _resolve_printer_name(printer_id)), "version": config.VERSION})
         except Exception as exc:
             return jsonify({"ready": False, "reason": "无法查询打印机：%s" % exc,
                             "jobs": 0, "notes": "", "printer_id": printer_id,
@@ -149,7 +167,7 @@ def create_app():
         printers = []
         for item in config.configured_printers():
             try:
-                state = _status_for(item["printer_name"])
+                state = _status_of(item, item["printer_name"])
             except Exception as exc:
                 state = {"ready": False, "reason": "无法查询打印机：%s" % exc, "jobs": 0, "notes": ""}
             printers.append({
@@ -261,7 +279,7 @@ def create_app():
         # 打印前必须查打印机状态；查询本身失败（如本机没装 pywin32）也要给中文提示，
         # 不能让异常一路崩到 500 页面
         try:
-            st = _status_for(printer_queue)
+            st = _status_of(p_cfg if printer_id else None, printer_queue)
         except Exception as exc:
             return jsonify({"error": "无法查询打印机：%s" % exc}), 409
         if not st["ready"]:
@@ -274,13 +292,13 @@ def create_app():
         except render.LabelTooLongError as exc:
             return jsonify({"error": str(exc)}), 400
 
-        if p_cfg.get("command_set") == "epl":
-            job = epl.build_job(images, copies=copies, profile=prof, invert=config.INVERT)
-        else:
-            job = tspl.build_job(images, copies=copies, invert=config.INVERT)
+        job = _build_job(p_cfg, images, copies, prof)
 
         try:
-            _send_for(job, "labelprint", printer_queue)
+            if printer_id and p_cfg.get("node_url"):
+                node.send_raw(p_cfg, job, "labelprint")
+            else:
+                _send_for(job, "labelprint", printer_queue)
         except Exception as exc:
             # 记历史失败（SQLite 被并发写锁住、磁盘满等）不能掩盖真正的错误
             # 原因——用户需要看到的是"送打印失败：xxx"，不是历史记录的异常
@@ -306,7 +324,7 @@ def create_app():
         # 只是拿不到积压信息而已
         queue_jobs = None
         try:
-            queue_jobs = _status_for(_resolve_printer_name(printer_id)).get("jobs")
+            queue_jobs = _status_of(p_cfg if printer_id else None, _resolve_printer_name(printer_id), timeout=1.5).get("jobs")
         except Exception:
             pass
         queue_backlog = bool(queue_jobs is not None and queue_jobs > 1)
