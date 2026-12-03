@@ -16,5 +16,5 @@ export const POST = handle(async (req: Request, ctx: RouteContext<"/api/v1/qr/[c
     if (!r || !canSeeSample(user, r.sample, r.container)) throw new HttpError(403, "没有权限打印这管样品的标签");
   }
   const text = await labelTextFor(row);
-  return ok(await printQrLabels(user, body.printer_id, [{ code: row.code, ...text }], parseCopies(body.copies), "reprint", req));
+  return ok(await printQrLabels(user, body.printer_id, [{ code: row.code, ...text, box: row.target_kind === "freezer_box" }], parseCopies(body.copies), "reprint", req));
 });

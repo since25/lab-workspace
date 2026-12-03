@@ -92,6 +92,7 @@ const server = createServer(async (req, res) => {
   if (p === '/api/v1/auth/me') return json(res, { user: { id: 1, role: 'member' } });
   if (p === '/api/v1/qr/search') return json(res, { items: [{ id: 1, title: '示例细胞 B', sub: '5 · 2026-11-20 · 示例成员' }] });
   if (p === '/api/v1/label-print/printers') return json(res, { printers: [{ id: 1, name: '示例标签机', is_default: true }] });
+  if (p === '/api/v1/freezer/freezers') return json(res, { freezers: [{ id: 1, name: '-80 1号', temperature: '-80', location: '示例房间', shelf_count: 4, racks_per_shelf: 4 }, { id: 2, name: '-20 2号', temperature: '-20', location: '', shelf_count: null, racks_per_shelf: null }] });
   if (p === '/api/v1/freezer/containers') return json(res, { containers: [{ id: 9, name: '示例盒 A', freezer_name: '-80 1号', is_shared: false, kind: 'box', owner_id: 1 }, { id: 12, name: '公共盒', freezer_name: '-20 2号', is_shared: true, kind: 'box', owner_id: 3 }] });
   if (p === '/api/v1/freezer/containers/9/scan') {
     return json(res, {

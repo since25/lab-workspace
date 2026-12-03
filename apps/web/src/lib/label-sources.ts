@@ -374,7 +374,7 @@ export async function getSourceItems(db: MaterialQuery, source: SourceKey, ids: 
 
 // 名称走 sample（大字），其余字段按「标签：值」逐行拼进 note；空值自动跳过。
 // 自定义模板传 prefixes 时，字段前缀按模板原样拼（可为空，表示只打值）。
-// codes：二维码模板时每条记录对应的码（id → 短码），右侧文字只打值不加前缀（地方小）。
+// codes：二维码模板时每条记录对应的码（id → 短码），右侧文字只打值不加前缀（地方小）；盒子以外贴管子，用小码。
 export function labelRows(items: SourceItem[], source: SourceKey, fields: string[], prefixes?: Record<string, string>, codes?: Map<number, string>) {
   const def = source !== "custom" ? sourceDef(source) : null;
   return items.map((item) => {
@@ -385,7 +385,7 @@ export function labelRows(items: SourceItem[], source: SourceKey, fields: string
     const [first, ...rest] = values;
     const prefix = (v: { key: string; label: string }) => prefixes && v.key in prefixes ? prefixes[v.key] : `${v.label}：`;
     const code = codes?.get(item.id);
-    if (code) return { sample: first.value, note: rest.map((v) => v.value).join("；"), qr: qrUrl(code) };
+    if (code) return { sample: first.value, note: rest.map((v) => v.value).join("；"), qr: qrUrl(code), qr_small: source !== "freezer_box" };
     return { sample: first.value, note: rest.map((v) => `${prefix(v)}${v.value}`).join("；") };
   });
 }

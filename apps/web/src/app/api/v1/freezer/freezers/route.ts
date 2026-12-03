@@ -1,12 +1,13 @@
 import { audit } from "@/lib/audit";
-import { requireUser } from "@/lib/auth";
+import { requireScanUser, requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { parseFreezerInput } from "@/lib/freezer-server";
 import { HttpError, handle, ok, readJson } from "@/lib/http";
 
-// 冰箱清单：所有登录用户可读（停用的只有管理员能看到）；增改仅管理员
+// 冰箱清单：所有登录用户可读（停用的只有管理员能看到）；增改仅管理员。
+// 记住的手机（设备凭证）也可读，扫码页新建盒子时选冰箱用
 export const GET = handle(async () => {
-  const user = await requireUser();
+  const user = await requireScanUser();
   const freezers = await query(
     `SELECT id, name, temperature, location, remarks, is_active, shelf_count, racks_per_shelf FROM freezers
       ${user.role === "admin" ? "" : "WHERE is_active"}

@@ -132,3 +132,24 @@ def test_real_decoder_reads_generated_qr():
     buf = io.BytesIO()
     segno.make("http://10.0.0.1:3000/q/ABCDEFG", error="m").save(buf, kind="png", scale=8, border=4)
     assert worker.decode_qr(buf.getvalue()) == ["http://10.0.0.1:3000/q/ABCDEFG"]
+
+
+def test_real_decoder_reads_small_tilted_qr():
+    """手机拍的小码（每格约 3 像素、斜拍、轻微模糊）：原先只用 OpenCV 认不出，加了 zxing 后能认出（缺库时跳过）。"""
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    segno = pytest.importorskip("segno")
+    pytest.importorskip("zxingcpp")
+    from ocr import worker
+
+    url = "http://10.0.0.1:3000/q/ABCDEFG"
+    mat = np.array([[0 if d else 255 for d in row] for row in segno.make(url, error="m").matrix_iter(scale=1, border=4)], np.uint8)
+    qr = cv2.resize(mat, (100, 100), interpolation=cv2.INTER_AREA)
+    canvas = np.full((400, 400), 170, np.uint8)
+    canvas[150:250, 150:250] = qr
+    src = np.float32([[0, 0], [400, 0], [400, 400], [0, 400]])
+    dst = np.float32([[40, 0], [400, 40], [360, 400], [0, 360]])
+    img = cv2.warpPerspective(canvas, cv2.getPerspectiveTransform(src, dst), (400, 400), borderValue=170)
+    img = cv2.GaussianBlur(img, (0, 0), 1.0)
+    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    assert worker.decode_qr(jpg.tobytes()) == [url]

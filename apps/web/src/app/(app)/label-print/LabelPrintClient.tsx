@@ -168,18 +168,20 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
   };
 
   // 初次进入页面加载；来源切换、搜索、翻页由交互显式触发。
-  // 从盒子页「打印标签」进入时带 ?source=freezer_box&id=<盒子编号>：直接切到冰箱盒子并选中该盒
+  // 从盒子页、冰箱页「打印二维码」进入时带 ?source=freezer_box|freezer|cells&ids=<编号,…>（旧链接用 id=）：
+  // 直接切到该来源、选中这些记录、用「二维码 + 文字」模板
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
-    if (sp.get("source") === "freezer_box") {
-      const boxId = Number(sp.get("id"));
+    const from = sp.get("source") as SourceKey | null;
+    if (from && QR_SOURCES.includes(from)) {
+      const ids = (sp.get("ids") ?? sp.get("id") ?? "").split(",").map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
       /* eslint-disable react-hooks/set-state-in-effect */
-      setSource("freezer_box");
+      setSource(from);
       setTemplate("qr-name");
-      setSelectedFields(DEFAULT_FIELDS.freezer_box);
-      if (Number.isSafeInteger(boxId) && boxId > 0) setSelected(new Set([boxId]));
+      setSelectedFields(DEFAULT_FIELDS[from]);
+      if (ids.length) setSelected(new Set(ids));
       /* eslint-enable react-hooks/set-state-in-effect */
-      void load("freezer_box", 1, 20);
+      void load(from, 1, 20);
       return;
     }
     void load("materials", 1, 20);
@@ -446,14 +448,14 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
     <>
       <div className="toolbar">
         <h1 style={{ margin: 0 }}>标签打印</h1>
-        <span className="spacer" />
-        <button onClick={() => setBlankOpen(true)} disabled={!printers.length}>印空白码</button>
       </div>
       <p className="muted">选择来源与记录，挑模板和字段，预览后提交到本机标签服务。浏览器不直接访问打印服务端口。</p>
       {blankOpen && <BlankCodes printers={printers} printerId={printerId} onClose={() => setBlankOpen(false)} />}
 
       <section className="panel">
         <div className="toolbar">
+          <button title="先印码，贴上后手机扫码绑定" onClick={() => setBlankOpen(true)} disabled={!printers.length}>▦ 空白码</button>
+          <span className="toolbar-sep" aria-hidden="true" />
           {SOURCES.map((s) => (
             <button key={s.key} className={s.key === source ? "primary" : ""} title={s.hint} onClick={() => switchSource(s.key)} disabled={busy !== "" || uploading}>
               {s.label}

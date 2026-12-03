@@ -1,6 +1,7 @@
 import { audit } from "@/lib/audit";
 import { requireScanUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
+import { checkContainerPlace, insertContainer, parseContainerInput } from "@/lib/freezer-server";
 import { HttpError, handle, ok, readJson, str } from "@/lib/http";
 import { canBindBox, getCode, loadBox, loadSample, parseCellEntry } from "@/lib/qr-targets";
 import { setPendingPlace } from "@/lib/qr-place";
@@ -8,6 +9,7 @@ import { insertItems, insertProduct, parseItem, parseProduct } from "@/lib/reage
 
 // 空白码绑定（docs/lab-qr-codes.md 4.1–4.3）：
 // - {kind: "freezer_box", target_id}：自己的盒子或公共盒
+// - {kind: "freezer_box", box: {freezer_id, shelf_no, rack_no?, name}}：扫码新建盒子（本人的）并绑定
 // - {kind: "freezer_sample", target_id}：自己的样品；绑定后记为「待放入」，接着扫盒子码即可放入
 // - {kind: "cell_batch", target_id}：已有细胞批次
 // - {kind: "cell_batch", cell: {...}}：扫码新建细胞批次（填了位置即在库，否则待补录）；冻存人默认本人
@@ -21,7 +23,12 @@ export const POST = handle(async (req: Request, ctx: RouteContext<"/api/v1/qr/[c
     const row = await getCode((await ctx.params).code, c, true);
     if (row.status !== "blank") throw new HttpError(409, "这张码已经绑定过了");
     let targetId = Number(body.target_id);
-    if (kind === "freezer_box") {
+    if (kind === "freezer_box" && body.box && typeof body.box === "object") {
+      const input = parseContainerInput({ ...(body.box as Record<string, unknown>), kind: "box" });
+      await checkContainerPlace(c, user, input);
+      targetId = await insertContainer(c, user.id, input);
+      await audit(user.id, "freezer_container.create", "freezer_container", targetId, { ...input, via: "qr" }, req, c);
+    } else if (kind === "freezer_box") {
       const box = Number.isInteger(targetId) ? await loadBox(targetId, c) : null;
       if (!box || !canBindBox(user, box)) throw new HttpError(404, "盒子不存在或不是你的");
     } else if (kind === "freezer_sample") {

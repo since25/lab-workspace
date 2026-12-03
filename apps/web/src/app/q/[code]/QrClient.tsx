@@ -123,7 +123,9 @@ function Bind({ view, onBound }: { view: View; onBound: () => void }) {
         </div>
       )}
       {pick === "reagent" && <ReagentBind preset={view.preset_name} onSubmit={(body) => bind({ kind: "reagent_item", ...body })} onCancel={() => setPick(null)} />}
-      {pick === "box" && <BoxPicker onPick={(id) => bind({ kind: "freezer_box", target_id: id })} onCancel={() => setPick(null)} />}
+      {pick === "box" && (
+        <BoxPicker onPick={(id) => bind({ kind: "freezer_box", target_id: id })} onCreate={(box) => bind({ kind: "freezer_box", box })} onCancel={() => setPick(null)} />
+      )}
       {pick === "sample" && <Search kind="freezer_sample" onPick={(id) => bind({ kind: "freezer_sample", target_id: id })} onCancel={() => setPick(null)} />}
       {pick === "cell-old" && <Search kind="cell_batch" onPick={(id) => bind({ kind: "cell_batch", target_id: id })} onCancel={() => setPick(null)} />}
       {pick === "cell-new" && (
@@ -139,8 +141,11 @@ function Bind({ view, onBound }: { view: View; onBound: () => void }) {
   );
 }
 
-function BoxPicker({ onPick, onCancel }: { onPick: (id: number) => void; onCancel: () => void }) {
+function BoxPicker({ onPick, onCreate, onCancel }: {
+  onPick: (id: number) => void; onCreate: (box: Record<string, unknown>) => Promise<void>; onCancel: () => void;
+}) {
   const [list, setList] = useState<{ id: number; name: string; freezer_name: string; is_shared: boolean; owner_id: number }[] | null>(null);
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     api<{ containers: { id: number; name: string; freezer_name: string; is_shared: boolean; owner_id: number; kind: string }[] }>("/api/v1/freezer/containers").then(
@@ -148,6 +153,7 @@ function BoxPicker({ onPick, onCancel }: { onPick: (id: number) => void; onCance
       (e) => setError(errText(e))
     );
   }, []);
+  if (creating) return <NewBox onSubmit={onCreate} onCancel={() => setCreating(false)} />;
   return (
     <>
       {error && <p className="error">{error}</p>}
@@ -160,10 +166,57 @@ function BoxPicker({ onPick, onCancel }: { onPick: (id: number) => void; onCance
             </div>
           </li>
         ))}
-        {list && !list.length && <li className="locked muted">还没有盒子，<a href="/freezer">去冰箱页新建</a></li>}
+        {list && !list.length && <li className="locked muted">还没有盒子</li>}
       </ul>
-      <div className="box-bar"><button onClick={onCancel}>返回</button><a className="button" href="/freezer">新建盒子</a></div>
+      <div className="box-bar"><button onClick={onCancel}>返回</button><button className="primary" onClick={() => setCreating(true)}>＋ 新建盒子</button></div>
     </>
+  );
+}
+
+type Freezer = { id: number; name: string; temperature: string; location: string; shelf_count: number | null; racks_per_shelf: number | null };
+
+// 扫码页里直接新建盒子（本人的），建好即绑定这张码；不跳到需要完整登录的冰箱页
+function NewBox({ onSubmit, onCancel }: { onSubmit: (box: Record<string, unknown>) => Promise<void>; onCancel: () => void }) {
+  const [freezers, setFreezers] = useState<Freezer[] | null>(null);
+  const [freezerId, setFreezerId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api<{ freezers: Freezer[] }>("/api/v1/freezer/freezers").then(
+      (r) => {
+        setFreezers(r.freezers);
+        if (r.freezers.length === 1) setFreezerId(String(r.freezers[0].id));
+      },
+      (e) => setError(errText(e))
+    );
+  }, []);
+  const f = freezers?.find((x) => String(x.id) === freezerId);
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBusy(true);
+    await onSubmit(Object.fromEntries(new FormData(e.currentTarget)));
+    setBusy(false);
+  }
+  return (
+    <form className="box-entry" onSubmit={submit}>
+      {error && <p className="error">{error}</p>}
+      <label className="field">
+        冰箱
+        <select name="freezer_id" value={freezerId} onChange={(e) => setFreezerId(e.target.value)} required>
+          <option value="" disabled>选择冰箱</option>
+          {freezers?.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.temperature}℃{x.location ? ` · ${x.location}` : ""}</option>)}
+        </select>
+      </label>
+      <div className="form-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+        <label className="field">层<input name="shelf_no" type="number" min={1} max={f?.shelf_count ?? undefined} required /></label>
+        <label className="field">架号<input name="rack_no" type="number" min={1} max={f?.racks_per_shelf ?? undefined} placeholder="可空" /></label>
+      </div>
+      <label className="field">盒子名称<input name="name" required /></label>
+      <div className="box-bar">
+        <button type="button" onClick={onCancel}>返回</button>
+        <button className="primary" disabled={busy}>保存</button>
+      </div>
+    </form>
   );
 }
 

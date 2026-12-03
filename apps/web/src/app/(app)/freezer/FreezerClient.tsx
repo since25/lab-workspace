@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { api, errText } from "@/lib/client";
 import { CONTAINER_WORD, KIND_LABELS, SAMPLE_LABELS, TEMPERATURES, formatLocation, parseSampleLines, rackCellLabel, tempLabel } from "@/lib/freezer";
 import Combobox from "../Combobox";
@@ -24,7 +25,8 @@ const STATUS_OPTIONS = [
   { value: "all", label: "全部状态" },
 ];
 
-export default function FreezerClient({ userId, isAdmin, canViewAll }: { userId: number; isAdmin: boolean; canViewAll: boolean }) {
+export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }: { userId: number; isAdmin: boolean; canViewAll: boolean; canPrint: boolean }) {
+  const router = useRouter();
   // 选项卡：按冰箱分（"" = 全部）
   const [fid, setFid] = useState("");
   const [view, setView] = useState<"map" | "samples" | "containers">("samples");
@@ -254,6 +256,9 @@ export default function FreezerClient({ userId, isAdmin, canViewAll }: { userId:
               <span>已选 {selectedIds.length} 管</span>
               <button disabled={!selectedIds.length} onClick={() => setDialog({ type: "batch", action: "remove" })}>取出</button>
               <button disabled={!selectedIds.length} onClick={() => setDialog({ type: "batch", action: "move" })}>转移到{CONTAINER_WORD}…</button>
+              {canPrint && (
+                <button disabled={!selectedIds.length} onClick={() => router.push(`/label-print?source=freezer&ids=${selectedIds.join(",")}`)}>▦ 打印二维码</button>
+              )}
               {selectedIds.length > 0 && <button className="link" onClick={() => setSelected(new Set())}>清除选择</button>}
             </div>
           )}
@@ -332,6 +337,9 @@ export default function FreezerClient({ userId, isAdmin, canViewAll }: { userId:
                   {readOnly && <td className="nw">{c.owner_name}</td>}
                   <td className="actions">
                     <button className="link" onClick={() => { setFilter({ q: "", status: "stored", container: String(c.id) }); setView("samples"); }}>查看样品</button>
+                    {canPrint && c.kind === "box" && (
+                      <button className="link" onClick={() => router.push(`/label-print?source=freezer_box&ids=${c.id}`)}>▦ 打印盒子码</button>
+                    )}
                     {!readOnly && (
                       <>
                         <button className="link" onClick={() => setDialog({ type: "store", containerId: String(c.id) })}>存入</button>

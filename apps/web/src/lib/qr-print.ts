@@ -6,15 +6,16 @@ import { HttpError } from "./http";
 import { callLabelPrint, listPrinters } from "./label-print";
 import { qrUrl } from "./qr";
 
-// 二维码标签出纸：统一用「二维码 + 文字」模板（左侧二维码，右侧大字一行 + 小字一行）
-export type QrLabel = { code: string; sample: string; note: string };
+// 二维码标签出纸：统一用「二维码 + 文字」模板（左侧二维码，右侧大字一行 + 小字一行）。
+// 盒子码按标签高度铺满；其余（样品、细胞、试剂、空白码）贴在管子上，用约 7.4 mm 的小码
+export type QrLabel = { code: string; sample: string; note: string; box?: boolean };
 
 export async function printQrLabels(user: SessionUser, printerId: unknown, labels: QrLabel[], copies: number, what: string, req: Request) {
   const pid = Number(printerId);
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new HttpError(400, "请选择打印机");
   const [printer] = (await listPrinters(query, true)).filter((p) => p.id === pid && p.enabled);
   if (!printer) throw new HttpError(400, "打印机不存在或已停用，请刷新后重试");
-  const rows = labels.map((l) => ({ sample: l.sample, note: l.note, qr: qrUrl(l.code) }));
+  const rows = labels.map((l) => ({ sample: l.sample, note: l.note, qr: qrUrl(l.code), qr_small: !l.box }));
   const requestId = randomUUID();
   await query(
     `INSERT INTO label_print_jobs(request_id, user_id, printer_key, template, template_id, fields, row_count, status)

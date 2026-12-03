@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, errText } from "@/lib/client";
-import { shrinkImage } from "@/lib/shrink-image";
+import { QR_MAX_EDGE, shrinkImage } from "@/lib/shrink-image";
 
 // 扫码页公共部件（docs/lab-qr-codes.md 4.4、7.3）
 
@@ -125,7 +125,7 @@ export function PhotoBox({ onPlaced }: { onPlaced: (text: string) => void }) {
     setError("");
     try {
       const fd = new FormData();
-      fd.append("image", await shrinkImage(file), "photo.jpg");
+      fd.append("image", await shrinkImage(file, QR_MAX_EDGE), "photo.jpg");
       const { container_id } = await api<{ container_id: number }>("/api/v1/qr/decode", { method: "POST", body: fd });
       const r = await api<{ name: string; container_name: string; warning: string }>("/api/v1/qr/place", {
         method: "POST",

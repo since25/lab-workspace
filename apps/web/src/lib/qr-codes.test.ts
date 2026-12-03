@@ -125,6 +125,17 @@ describe("扫码查看与绑定", () => {
     expect((await json(await view(new Request("http://x"), ctx("BKAAAA2")))).body).toMatchObject({ status: "bound", kind: "freezer_box", box_id: 11, can_void: true });
     expect((await bind(post({ kind: "freezer_box", target_id: 12 }), ctx("BKAAAA2"))).status).toBe(409);
   });
+  it("扫码页新建盒子（设备凭证即可）：建成本人的盒子并绑定这张码；缺冰箱或盒名被拒且不占码", async () => {
+    as({ ...alice, via: "device", device_id: 5 });
+    await blank("NBAAAAA");
+    expect((await bind(post({ kind: "freezer_box", box: { shelf_no: "1", name: "新盒" } }), ctx("NBAAAAA"))).status).toBe(400);
+    expect((await bind(post({ kind: "freezer_box", box: { freezer_id: "1", shelf_no: "3", name: "" } }), ctx("NBAAAAA"))).status).toBe(400);
+    const r = await json(await bind(post({ kind: "freezer_box", box: { freezer_id: "1", shelf_no: "3", rack_no: "", name: "扫码新建盒" } }), ctx("NBAAAAA")));
+    expect(r.status).toBe(200);
+    const [box] = (await pg.query<Record<string, unknown>>("SELECT owner_id, kind, name, shelf_no, rack_no, is_shared FROM freezer_containers WHERE id = $1", [r.body.target_id])).rows;
+    expect(box).toEqual({ owner_id: 1, kind: "box", name: "扫码新建盒", shelf_no: 3, rack_no: null, is_shared: false });
+    expect((await json(await view(new Request("http://x"), ctx("NBAAAAA")))).body).toMatchObject({ status: "bound", kind: "freezer_box", box_id: r.body.target_id });
+  });
   it("样品码：主人看全部；别人只看到主人姓名", async () => {
     await blank("SMPAA22");
     await bind(post({ kind: "freezer_sample", target_id: 21 }), ctx("SMPAA22"));
@@ -234,7 +245,8 @@ describe("印空白码（模拟打印机）", () => {
       expect(new Set(r.body.codes).size).toBe(3);
       const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
       expect(sent).toMatchObject({ template: "qr-name", printer_id: "simulate" });
-      expect(sent.rows[0]).toEqual({ sample: "PBS", note: r.body.codes[0], qr: `http://10.0.0.1:3000/q/${r.body.codes[0]}` });
+      // 空白码多贴在管子上，用小码
+      expect(sent.rows[0]).toEqual({ sample: "PBS", note: r.body.codes[0], qr: `http://10.0.0.1:3000/q/${r.body.codes[0]}`, qr_small: true });
       const [job] = (await pg.query<{ result: Record<string, unknown> }>("SELECT result FROM label_print_jobs WHERE template = 'qr:blank'")).rows;
       expect(job.result).not.toHaveProperty("images");
       expect((await pg.query("SELECT count(*)::int AS n FROM qr_codes WHERE status = 'blank' AND preset_name = 'PBS'")).rows[0]).toEqual({ n: 3 });

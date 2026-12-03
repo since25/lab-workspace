@@ -1,3 +1,4 @@
 rapidocr
 onnxruntime
+zxing-cpp  # 拍盒子码解二维码
 pytest  # 本机测试用

@@ -445,6 +445,26 @@ def test_qr_name_template_draws_scannable_matrix_left_and_text_right():
     assert 0 in text_area.getdata()
 
 
+def test_qr_small_for_tubes_is_about_7mm_and_still_matches_matrix():
+    """贴管小码：每格 3 点，常见网址（29 格）约 7.4 mm 见方，比铺满高度的盒子码小；点阵仍与 segno 一致。"""
+    import segno
+    url = "http://192.168.7.5:3000/q/ABCDEFG"
+    matrix = list(segno.make(url, error="m", micro=False).matrix_iter(scale=1, border=0))
+    big = render._qr_image(url, render.LABEL_H - 28)
+    small_row = LabelRow(sample="示例样品", note="P3", qr=url, qr_small=True)
+    slot = render.render_two_up([small_row], "2026-11-30", "qr-name").crop((0, 0, render.SLOT_W, render.LABEL_H))
+    size = len(matrix) * render.QR_SMALL_SCALE
+    assert len(matrix) == 29 and size == 87 and big.width > size
+    assert abs(size / 300 * 25.4 - 7.4) < 0.1
+    top = 14 + (render.LABEL_H - 28 - size) // 2
+    for y, line in enumerate(matrix):
+        for x, dark in enumerate(line):
+            px = slot.getpixel((15 + x * 3 + 1, top + y * 3 + 1))
+            assert (px == 0) == bool(dark)
+    # 二维码右边紧接着就是文字区（小码让出的宽度给文字）
+    assert 0 in slot.crop((15 + size + render.QR_GAP, 0, render.SLOT_W, render.LABEL_H)).getdata()
+
+
 def test_qr_name_template_requires_qr_content():
     with pytest.raises(render.LabelTooLongError):
         render.render_two_up([LabelRow(sample="无二维码")], "2026-11-30", "qr-name")

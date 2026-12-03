@@ -25,13 +25,24 @@ def recognize(data: bytes) -> list[dict]:
 
 
 def decode_qr(data: bytes) -> list[str]:
-    """从照片里解出二维码内容（拍盒子码放入用，docs/lab-qr-codes.md 4.4）。"""
+    """从照片里解出二维码内容（拍盒子码放入用，docs/lab-qr-codes.md 4.4）。
+
+    先用 zxing（对小码、斜拍、轻微模糊明显更稳），认不出再用 OpenCV 兜底。
+    """
     import cv2  # 延迟导入
     import numpy as np
 
     img = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError("图片无法读取")
+    try:
+        import zxingcpp
+
+        found = [r.text for r in zxingcpp.read_barcodes(img, formats=zxingcpp.BarcodeFormat.QRCode) if r.text]
+    except ImportError:  # 旧安装包没有 zxing 时仍可用 OpenCV
+        found = []
+    if found:
+        return found
     det = cv2.QRCodeDetector()
     ok, texts, _, _ = det.detectAndDecodeMulti(img)
     found = [t for t in (texts if ok else []) if t]

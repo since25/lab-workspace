@@ -67,6 +67,9 @@ TEMPLATES = {
     "qr-name": {"name_pt": 30, "name_min": 14, "detail_pt": 18, "detail_min": 12, "details": True, "qr": True},
 }
 QR_GAP = 15  # 二维码与右侧文字的间距（点），约 3 个模块，兼作二维码右侧静区
+# 小码每格点数：3 点 ≈ 0.25 mm，常见网址（版本 3，29 格）约 7.4 mm 见方。
+# 铺满高度时约 12.3 mm，贴到直径约 10 mm 的 EP 管上绕过近半圈，弯曲后手机扫不出。
+QR_SMALL_SCALE = 3
 DEFAULT_TEMPLATE = "name-detail"
 
 # 自定义模板（工作台管理员在页面上调）的可调范围：名称/字段字号与字段行距（点）。
@@ -325,13 +328,15 @@ def _measure(lines: list[str], font, gap: int = 0) -> int:
     return len(lines) * _line_height(font) + (len(lines) - 1) * gap
 
 
-def _qr_image(data: str, max_size: int) -> Image.Image:
-    """按可用高度生成整数倍放大的二维码点阵（纠错 M 级，不含静区）。"""
+def _qr_image(data: str, max_size: int, max_scale: int | None = None) -> Image.Image:
+    """按可用高度生成整数倍放大的二维码点阵（纠错 M 级，不含静区）；max_scale 限制每格最多几点（小码）。"""
     if not data.strip():
         raise LabelTooLongError("二维码内容为空")
     code = segno.make(data.strip(), error="m", micro=False)
     width = code.symbol_size(border=0)[0]
     scale = max_size // width
+    if max_scale:
+        scale = min(scale, max_scale)
     if scale < 3:
         raise LabelTooLongError("二维码内容太长，在标签上无法清晰打印")
     img = Image.new("1", (width * scale, width * scale), 1)
@@ -365,7 +370,7 @@ def _render_compact_slot(row: LabelRow, template: str = DEFAULT_TEMPLATE,
     name = row.sample.strip()
     if style.get("qr"):
         # 二维码贴左侧、垂直居中，文字区右移；四周留白由格内边距承担（不另加静区）
-        qr = _qr_image(row.qr, usable_h)
+        qr = _qr_image(row.qr, usable_h, QR_SMALL_SCALE if row.qr_small else None)
         img.paste(qr, (margin_x, margin_top + (usable_h - qr.height) // 2))
         margin_x += qr.width + QR_GAP
         usable_w -= qr.width + QR_GAP

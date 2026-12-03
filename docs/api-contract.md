@@ -82,7 +82,7 @@
 
 普通用户只能访问自己的容器和样品；管理员或有「冰箱总览」权限的成员在查询接口带 `scope=all`（可加 `owner=<用户 id>`）只读查看全部人员，修改接口对他们同样只作用于自己的数据。
 
-- `GET /freezer/freezers`：冰箱清单（停用的仅管理员可见）
+- `GET /freezer/freezers`：冰箱清单（停用的仅管理员可见）；设备凭证也可读（扫码页新建盒子选冰箱）
 - `POST /freezer/freezers`、`PATCH /freezer/freezers/:id`、`DELETE /freezer/freezers/:id`：仅 admin；可带布局 `shelf_count`、`racks_per_shelf`（同时填或都不填）；有容器或架子的冰箱不能删除、布局缩小会切掉架子/容器时 `409`
 - `GET /freezer/racks?freezer=`：该冰箱的架子（位置、分配人、规格、已用盒位数 `used`，不含内容），所有登录用户可看
 - `POST /freezer/racks`：`{freezer_id, shelf_no, position, owner_id?, tiers?, depth?, remarks?}`；`PATCH /freezer/racks/:id`：`{owner_id, tiers, depth, remarks}`；`DELETE /freezer/racks/:id`：均仅 admin
@@ -105,12 +105,12 @@
 码内容为 `<LAB_PUBLIC_URL>/q/<短码>`（7 位，不含 0 O 1 I L）。以下接口均接受正常登录或设备凭证，另注明的除外。
 
 - `GET /qr/:code`：扫码页数据。`status` 为 `blank` / `bound` / `void`；已绑定时按 `kind` 返回：`freezer_box` → `box_id`；`freezer_sample` → `sample`（无权看时 `limited: true`，只给主人姓名）与 `mine`；`cell_batch` → `cell`（含 `viability`、`entry_status`）与 `takes`（取用记录）。另有 `can_print`、`can_void`。不是本系统的码 `404`
-- `POST /qr/:code/bind`：空白码绑定，`{kind: "freezer_box"|"freezer_sample"|"cell_batch", target_id}`，或 `{kind: "cell_batch", cell: {...}}` 新建细胞批次（未填架号/层为待补录，冻存人默认本人）。绑定样品后自动记为待放入。已绑定 `409`
+- `POST /qr/:code/bind`：空白码绑定，`{kind: "freezer_box"|"freezer_sample"|"cell_batch", target_id}`，或 `{kind: "cell_batch", cell: {...}}` 新建细胞批次（未填架号/层为待补录，冻存人默认本人），或 `{kind: "freezer_box", box: {freezer_id, shelf_no, rack_no?, name}}` 新建本人的盒子并绑定（设备凭证可用）。绑定样品后自动记为待放入。已绑定 `409`
 - `POST /qr/:code/void`：作废（绑定人或管理员）
 - `POST /qr/:code/cell`：补录 / 修改细胞批次，必须有架号与层，保存后为在库
 - `POST /qr/:code/take {count}`：取出细胞 N 支，写 `cell.take` 操作记录（取用人、支数）；待补录或超出剩余 `409`
 - `POST /qr/:code/carry`：把自己的样品记为待放入（10 分钟）；`POST /qr/place {container_id}` 放入；`DELETE /qr/place` 忽略
-- `POST /qr/decode`：拍盒子码，`multipart/form-data` 字段 `image`，经本机识别服务解出二维码，返回 `{container_id}`；认不出 `422`
+- `POST /qr/decode`：拍盒子码，`multipart/form-data` 字段 `image`（网页先缩到长边约 3200 像素），经本机识别服务解出二维码（zxing 优先、OpenCV 兜底），返回 `{container_id}`；认不出 `422`
 - `GET /qr/search?kind=freezer_sample|cell_batch&q=`：「关联已有记录」搜索（样品只搜自己的在库样品）
 - `POST /qr/:code/print {printer_id, copies}`：重打本码标签（同一张码，文字取最新数据），受「标签打印」开关约束
 - `POST /qr/blank {count ≤100, preset_name?, printer_id}`：印空白码（需正常登录与标签打印权限）
