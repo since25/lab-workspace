@@ -44,6 +44,10 @@ import { GET as qrLoginInfo, POST as qrLoginAct } from "../app/api/v1/auth/qr-lo
 import { POST as qrLoginClaim } from "../app/api/v1/auth/qr-login/[code]/claim/route";
 import { POST as blankPrint } from "../app/api/v1/qr/blank/route";
 import { POST as login } from "../app/api/v1/auth/login/route";
+import { DELETE as deleteContainer } from "../app/api/v1/freezer/containers/[id]/route";
+import { DELETE as deleteSample } from "../app/api/v1/freezer/samples/[id]/route";
+import { DELETE as deleteCell } from "../app/api/v1/cells/[id]/route";
+import { DELETE as deleteReagentItem } from "../app/api/v1/reagents/items/[id]/route";
 
 const base = { username: "", freezer_view_all: false, label_print_enabled: true, via: "session", device_id: null, password_at: null };
 const alice = { ...base, id: 1, display_name: "成员甲", role: "member" };
@@ -266,5 +270,47 @@ describe("记住这台手机", () => {
     expect((await login(post({ username: "example-a", password: "x" }))).status).toBe(200);
     expect(mocks.session).toHaveBeenCalledWith(1);
     expect(mocks.device).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("业务删除联动 qr_codes 自动置 void 与删盒试剂拦截", () => {
+  it("删除样品、细胞批次、试剂实物（含组分码）、冰箱盒子时，事务内将关联 qr_codes 置为 void，扫码返回 void", async () => {
+    // 1) 删除样品
+    await pg.query("INSERT INTO freezer_samples(id, owner_id, container_id, name) VALUES (901, 1, 11, '待删样品')");
+    await blank("DK2222A");
+    await bind(post({ kind: "freezer_sample", target_id: 901 }), ctx("DK2222A"));
+    expect((await deleteSample(new Request("http://x", { method: "DELETE" }), { params: Promise.resolve({ id: "901" }) })).status).toBe(200);
+    expect((await json(await view(new Request("http://x"), ctx("DK2222A")))).body).toMatchObject({ status: "void", can_print: false });
+
+    // 2) 删除细胞批次
+    await blank("DK2222B");
+    const cRes = await json(await bind(post({ kind: "cell_batch", cell: { cell_name: "待删细胞" } }), ctx("DK2222B")));
+    as({ ...alice, role: "admin" });
+    expect((await deleteCell(new Request("http://x", { method: "DELETE" }), { params: Promise.resolve({ id: String(cRes.body.target_id) }) })).status).toBe(200);
+    expect((await json(await view(new Request("http://x"), ctx("DK2222B")))).body).toMatchObject({ status: "void", can_print: false });
+    as(alice);
+
+    // 3) 删除试剂实物（含组分管码）
+    const pRow = (await pg.query<{ id: number }>("INSERT INTO reagent_products(name, kind, created_by) VALUES ('待删试剂', 'homemade', 1) RETURNING id")).rows[0];
+    const compRow = (await pg.query<{ id: number }>("INSERT INTO reagent_components(product_id, code, name) VALUES ($1, 'C1', '组分1') RETURNING id", [pRow.id])).rows[0];
+    await blank("DK2222C");
+    const rgRes = await json(await bind(post({ kind: "reagent_item", product_id: pRow.id }), ctx("DK2222C")));
+    await pg.query("INSERT INTO qr_codes(code, status, target_kind, target_id, component_id, created_by, bound_by, bound_at) VALUES ('DK2222D', 'bound', 'reagent_item', $1, $2, 1, 1, now())", [rgRes.body.target_id, compRow.id]);
+    expect((await deleteReagentItem(new Request("http://x", { method: "DELETE" }), { params: Promise.resolve({ id: String(rgRes.body.target_id) }) })).status).toBe(200);
+    expect((await json(await view(new Request("http://x"), ctx("DK2222C")))).body).toMatchObject({ status: "void", can_print: false });
+    expect((await json(await view(new Request("http://x"), ctx("DK2222D")))).body).toMatchObject({ status: "void", can_print: false });
+
+    // 4) 删除盒子：盒内有未用完试剂时拦截(409)，仅剩用完试剂时允许删除并置 void
+    await pg.query("INSERT INTO freezer_containers(id, owner_id, freezer_id, kind, name, shelf_no) VALUES (911, 1, 1, 'box', '待删盒子', 4)");
+    await blank("DK2222E");
+    await bind(post({ kind: "freezer_box", target_id: 911 }), ctx("DK2222E"));
+    const itemRow = (await pg.query<{ id: number }>(
+      "INSERT INTO reagent_items(product_id, operator_id, container_id, status) VALUES ($1, 1, 911, 'in_use') RETURNING id",
+      [pRow.id]
+    )).rows[0];
+    expect((await deleteContainer(new Request("http://x", { method: "DELETE" }), { params: Promise.resolve({ id: "911" }) })).status).toBe(409);
+    await pg.query("UPDATE reagent_items SET status = 'used_up' WHERE id = $1", [itemRow.id]);
+    expect((await deleteContainer(new Request("http://x", { method: "DELETE" }), { params: Promise.resolve({ id: "911" }) })).status).toBe(200);
+    expect((await json(await view(new Request("http://x"), ctx("DK2222E")))).body).toMatchObject({ status: "void", can_print: false });
   });
 });

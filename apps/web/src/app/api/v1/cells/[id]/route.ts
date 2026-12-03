@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { CELL_FIELDS, parseCellInput } from "@/lib/cells";
 import { query, withTransaction } from "@/lib/db";
 import { HttpError, handle, ok, readJson } from "@/lib/http";
+import { voidQrCodesForTarget } from "@/lib/qr";
 
 type CellRecord = Record<string, unknown>;
 const SELECT = "SELECT *, to_char(frozen_on, 'YYYY-MM-DD') AS frozen_on FROM cell_inventory WHERE id = $1";
@@ -61,6 +62,7 @@ export const DELETE = handle(async (req: Request, ctx: RouteContext<"/api/v1/cel
     const old = (await c.query<CellRecord>(SELECT, [id])).rows[0];
     if (!old) throw new HttpError(404, "记录不存在");
     await c.query("DELETE FROM cell_inventory WHERE id = $1", [id]);
+    await voidQrCodesForTarget(c, "cell_batch", id, user.id);
     // 删除前快照写入审计日志
     const snapshot = Object.fromEntries(CELL_FIELDS.map((k) => [k, old[k] ?? null]));
     await audit(user.id, "cell.delete", "cell", id, { snapshot }, req, c);

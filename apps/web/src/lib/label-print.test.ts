@@ -8,11 +8,12 @@ const member = (label_print_enabled: boolean): SessionUser => ({
 });
 
 describe("标签来源与字段", () => {
-  it("默认来源是部门物料，未知来源被拒绝", () => {
+  it("default source and parseSource", () => {
     expect(parseSource(undefined)).toBe("materials");
     expect(parseSource("assets")).toBe("assets");
     expect(parseSource("freezer")).toBe("freezer");
     expect(parseSource("cells")).toBe("cells");
+    expect(parseSource("reagents")).toBe("reagents");
     expect(parseSource("custom")).toBe("custom");
     expect(() => parseSource("consumables")).toThrow("未知的打印来源");
   });
@@ -28,12 +29,12 @@ describe("标签来源与字段", () => {
     expect(() => parseSourceFields("custom", [])).toThrow("至少一个有效打印字段");
   });
 
-  it("六个来源各自声明字段，名称都可作为标题", () => {
+  it("七个来源各自声明字段，名称都可作为标题", () => {
     for (const source of SOURCES) {
       expect(source.fields.length).toBeGreaterThan(1);
       expect(source.columns.length).toBeGreaterThan(0);
     }
-    expect(SOURCES.map((s) => s.key)).toEqual(["materials", "freezer", "freezer_box", "assets", "cells", "custom"]);
+    expect(SOURCES.map((s) => s.key)).toEqual(["materials", "freezer", "freezer_box", "assets", "cells", "reagents", "custom"]);
   });
 });
 

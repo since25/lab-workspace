@@ -1,8 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { api, errText } from "@/lib/client";
 import { expandQuickRows, parseQuickLines, quickSummary } from "@/lib/freezer-quick";
+import type { OcrStatus } from "@/lib/ocr-health";
+import { STATUS_LABEL } from "@/app/(app)/reagents/shared";
 import { PlaceBanner, Reprint } from "@/app/q/shared";
 import { shrinkImage } from "@/lib/shrink-image";
 
@@ -16,13 +19,27 @@ interface BoxSample {
   owner_name: string;
   mine: boolean;
 }
+interface BoxReagent {
+  id: number;
+  product_id: number;
+  name: string;
+  brand: string;
+  catalog_no: string;
+  spec: string;
+  status: string;
+  expires_on: string | null;
+  opened_on: string | null;
+  operator_name: string | null;
+}
 interface BoxData {
   container: { id: number; name: string; kind: string; is_shared: boolean; owner_name: string; location: string };
   access: "owner" | "shared" | "view" | "limited";
   can_store: boolean;
   can_print: boolean;
   ocr: boolean;
+  ocr_status?: OcrStatus;
   samples: BoxSample[] | null;
+  reagents?: BoxReagent[] | null;
   pending_place: { name: string } | null;
 }
 interface Target {
@@ -117,6 +134,7 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
         <div className="box-tags">
           {ct.is_shared ? <span className="flag">公共</span> : data.access !== "limited" && <span className="box-owner">{ct.owner_name}</span>}
           {data.samples && <span className="muted">{data.samples.length} 管</span>}
+          {!!data.reagents?.length && <span className="muted">{data.reagents.length} 盒试剂</span>}
         </div>
       </header>
       {error && <p className="error">{error}</p>}
@@ -127,7 +145,7 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
       {reprint && code && <Reprint code={code} onClose={() => setReprint(false)} />}
 
       {mode === "store" && (
-        <QuickEntry boxId={ct.id} ocr={data.ocr} onCancel={() => setMode("list")} onDone={(n) => done(`已存入 ${n} 管`)} />
+        <QuickEntry boxId={ct.id} ocr={data.ocr} ocrStatus={data.ocr_status} onCancel={() => setMode("list")} onDone={(n) => done(`已存入 ${n} 管`)} />
       )}
       {mode === "move" && (
         <MovePicker
@@ -168,8 +186,30 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
                     </li>
                   );
                 })}
-                {!list.length && <li className="locked muted">{q ? "没有匹配的样品" : "盒子是空的"}</li>}
+                {!list.length && (
+                  <li className="locked muted">{q ? "没有匹配的样品" : data.reagents?.length ? "盒内暂无普通样品" : "盒子是空的"}</li>
+                )}
               </ul>
+              {!!data.reagents?.length && (
+                <>
+                  <h3 style={{ margin: "16px 0 8px", fontSize: "0.95rem" }}>盒内试剂（{data.reagents.length}）</h3>
+                  <ul className="box-list">
+                    {data.reagents.map((r) => (
+                      <li key={`rg-${r.id}`} className="locked">
+                        <div style={{ flex: 1 }}>
+                          <div className="box-name">
+                            <Link href={`/reagents/${r.product_id}`}>{r.name}</Link>{" "}
+                            <span className="flag">{STATUS_LABEL[r.status] ?? r.status}</span>
+                          </div>
+                          <div className="muted box-sub">
+                            {[r.brand, r.catalog_no, r.spec, r.expires_on ? `效期 ${r.expires_on}` : "", r.operator_name].filter(Boolean).join(" · ")}
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
             </>
           )}
 
@@ -209,7 +249,7 @@ export default function BoxClient({ id, code }: { id: string; code?: string }) {
   );
 }
 
-function QuickEntry({ boxId, ocr, onCancel, onDone }: { boxId: number; ocr: boolean; onCancel: () => void; onDone: (n: number) => void }) {
+function QuickEntry({ boxId, ocr, ocrStatus, onCancel, onDone }: { boxId: number; ocr: boolean; ocrStatus?: OcrStatus; onCancel: () => void; onDone: (n: number) => void }) {
   const [text, setText] = useState("");
   const [usedOcr, setUsedOcr] = useState(false);
   const [busy, setBusy] = useState<"" | "ocr" | "save">("");
@@ -217,6 +257,7 @@ function QuickEntry({ boxId, ocr, onCancel, onDone }: { boxId: number; ocr: bool
   const fileRef = useRef<HTMLInputElement>(null);
   const rows = useMemo(() => parseQuickLines(text), [text]);
   const sum = quickSummary(rows);
+  const ocrDown = ocr && ocrStatus !== undefined && !ocrStatus.ok;
 
   async function recognize(file: File) {
     setBusy("ocr");
@@ -273,9 +314,12 @@ function QuickEntry({ boxId, ocr, onCancel, onDone }: { boxId: number; ocr: bool
             hidden
             onChange={(e) => e.target.files?.[0] && recognize(e.target.files[0])}
           />
-          <button disabled={!!busy} onClick={() => fileRef.current?.click()}>
+          <button disabled={!!busy || ocrDown} onClick={() => fileRef.current?.click()}>
             {busy === "ocr" ? "识别中…" : "📷 拍照识别"}
           </button>
+          {ocrDown && (
+            <p className="notice warn">{ocrStatus?.reason || "拍照识别服务当前不可用，请手动录入"}</p>
+          )}
         </>
       )}
       {rows.length > 0 && (

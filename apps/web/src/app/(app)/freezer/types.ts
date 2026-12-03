@@ -40,6 +40,7 @@ export interface Container {
   is_shared: boolean;
   remarks: string;
   sample_count: number;
+  reagent_count?: number;
 }
 export interface Sample {
   id: number;
@@ -75,7 +76,8 @@ export function sampleLocation(s: Sample) {
     slot_no: s.slot_no, tier_no: s.tier_no, depth_no: s.depth_no, kind: s.kind!, name: s.container_name!,
   });
 }
-export const containerLabel = (c: Container) => `${c.is_shared ? "【公共】" : ""}${formatLocation(c)} · ${c.sample_count} 管`;
+export const containerLabel = (c: Container) =>
+  `${c.is_shared ? "【公共】" : ""}${formatLocation(c)} · ${c.sample_count} 管${c.reagent_count ? ` · ${c.reagent_count} 试剂` : ""}`;
 
 // 盒子/框表单（新建、编辑、存入时新建共用）
 export const EMPTY_CONTAINER = {

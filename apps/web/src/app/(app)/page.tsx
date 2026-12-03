@@ -1,10 +1,12 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { analysisStats } from "@/lib/stats";
 
 export default async function Home() {
   const user = await getCurrentUser();
+  if (!user) redirect("/login");
   const [s] = await query<{ cells: string; review: string; samples: string; materials: string; assets: string; guides: string; sheets: string }>(
     `SELECT (SELECT count(*) FROM cell_inventory) AS cells,
             (SELECT count(*) FROM cell_inventory WHERE needs_review) AS review,
@@ -13,12 +15,12 @@ export default async function Home() {
             (SELECT count(*) FROM fixed_assets) AS assets,
             (SELECT count(*) FROM guides WHERE owner_id = $1) AS guides,
             (SELECT count(*) FROM custom_tables WHERE owner_id = $1 OR visibility <> 'private') AS sheets`,
-    [user!.id]
+    [user.id]
   );
-  const a = await analysisStats(user!.id);
+  const a = await analysisStats(user.id);
   return (
     <>
-      <h1>你好，{user!.display_name}</h1>
+      <h1>你好，{user.display_name}</h1>
       {/* 分析看板：个人按 Sanger / 纳米孔分开计，全站只显示总数 */}
       <div className="stat-tiles">
         <div className="stat-tile">

@@ -26,6 +26,8 @@ class _FakeNode(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/ping":
+            return self._reply(200, {"ok": True, "version": "1.2.3"})
         if self.headers.get("X-Node-Token") != "t0ken":
             return self._reply(401, {"error": "口令不对"})
         self._reply(200, type(self).status)
@@ -119,3 +121,21 @@ def test_preview_uses_zebra_media(client, monkeypatch):
     r = client.post("/api/preview", json={"rows": [{"sample": "S1"}], "layout": "two-up", "printer_id": "zebra-a"})
     media = r.get_json()["media"]
     assert media["dpi"] == 203 and media["media_w"] == 496 and media["slot_width_mm"] == 30.0
+
+
+def test_api_health_pings_remote_nodes(client, monkeypatch, fake_node):
+    _extra(monkeypatch, fake_node)
+    res = client.get("/api/health")
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["status"] == "ok"
+    assert len(data["nodes"]) == 1
+    assert data["nodes"][0]["printer_key"] == "zebra-a"
+    assert data["nodes"][0]["ok"] is True
+    assert data["nodes"][0]["version"] == "1.2.3"
+    assert isinstance(data["nodes"][0]["latency_ms"], int)
+
+    _extra(monkeypatch, "http://127.0.0.1:9")
+    bad = client.get("/api/health").get_json()
+    assert bad["nodes"][0]["ok"] is False
+    assert "连不上打印节点" in bad["nodes"][0]["error"]

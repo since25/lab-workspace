@@ -14,7 +14,10 @@ export type ProductDraft = {
 };
 export const EMPTY_PRODUCT: ProductDraft = { name: "", kind: "commercial", brand: "", catalog_no: "", spec: "", storage: "", remarks: "", components: [] };
 
-export type Purchase = { id: number; item_name: string; brand: string; spec_model: string; material_code: string; requester: string; date: string | null };
+export type Purchase = {
+  id: number; item_name: string; brand: string; spec_model: string; material_code: string; requester: string; date: string | null;
+  unit?: string; quantity?: number | null; received_qty?: number | null; registered_count: number;
+};
 
 // 采购记录候选：输入名称时按名称、品牌、规格、物料编码匹配，本人申请、近 90 天收货的在前
 export function usePurchases(q: string, enabled: boolean) {

@@ -68,3 +68,14 @@ export async function ensureCodes(c: Db, kind: QrKind, ids: number[], userId: nu
   for (const id of [...new Set(ids)]) out.set(id, await ensureCode(c, kind, id, userId));
   return out;
 }
+
+// 业务记录删除时，事务内把指向它的二维码置为 void（保留 target_kind / target_id 满足表 CHECK 约束）
+export async function voidQrCodesForTarget(c: Db, kind: QrKind, targetId: number, userId: number): Promise<number> {
+  const r = await c.query(
+    `UPDATE qr_codes
+        SET status = 'void', voided_by = $3, voided_at = now()
+      WHERE target_kind = $1 AND target_id = $2 AND status <> 'void'`,
+    [kind, targetId, userId]
+  );
+  return r.rowCount ?? 0;
+}

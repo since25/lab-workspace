@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { SAMPLE_FIELDS, parseSampleInput } from "@/lib/freezer-server";
 import { HttpError, handle, ok, readJson } from "@/lib/http";
+import { voidQrCodesForTarget } from "@/lib/qr";
 
 // 修改自己样品的信息（位置变化走批量转移接口）
 export const PATCH = handle(async (req: Request, ctx: RouteContext<"/api/v1/freezer/samples/[id]">) => {
@@ -35,6 +36,7 @@ export const DELETE = handle(async (req: Request, ctx: RouteContext<"/api/v1/fre
   await withTransaction(async (c) => {
     const old = (await c.query("DELETE FROM freezer_samples WHERE id = $1 AND owner_id = $2 RETURNING *", [id, user.id])).rows[0];
     if (!old) throw new HttpError(404, "样品不存在");
+    await voidQrCodesForTarget(c, "freezer_sample", id, user.id);
     const snapshot = Object.fromEntries([...SAMPLE_FIELDS, "container_id", "status"].map((k) => [k, old[k] ?? null]));
     await audit(user.id, "freezer_sample.delete", "freezer_sample", id, { snapshot }, req, c);
   });

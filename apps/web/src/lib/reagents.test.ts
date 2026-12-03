@@ -27,6 +27,7 @@ vi.mock("./auth", async (importOriginal) => ({
 }));
 
 import { checkAttachment, cleanFilename, purgeDeletedFiles } from "./reagents";
+import { expandReagentComponents, listSourceItems, qrCodesFor } from "./label-sources";
 import { GET as list, POST as create } from "../app/api/v1/reagents/route";
 import { GET as detail, PATCH as update, DELETE as removeProduct } from "../app/api/v1/reagents/[id]/route";
 import { POST as stockIn } from "../app/api/v1/reagents/[id]/items/route";
@@ -100,9 +101,22 @@ describe("品种与组分", () => {
     expect(after[0]).toMatchObject({ id: before[1].id, code: "X-9917", storage: "-80℃" });
     expect(after.map((c: { code: string }) => c.code)).toEqual(["X-9917", "TR053C"]);
   });
-  it("采购记录匹配：本人申请、近期收货的排前面", async () => {
+  it("复用耗材清洗规则查重：品牌别名、脏写法、规格变体均视为同一品种", async () => {
+    const first = await json(await create(req({ name: "8连管", brand: "Vazyme", catalog_no: "", spec: "200 tests" })));
+    expect(first.status).toBe(201);
+    const saved = (await json(await detail(req(undefined, "GET"), idCtx(first.body.id)))).body.product;
+    expect(saved).toMatchObject({ name: "8连管", brand: "诺唯赞", spec: "200T" });
+    // 同义词 + 品牌别名 + 脏写法 + 规格变体被判重拦截
+    expect((await create(req({ name: "货号:B01 名称:8-strips PCR tubes", brand: "南京诺唯赞", catalog_no: "", spec: "200 T" }))).status).toBe(409);
+
+    // 有货号时按品牌别名 + 货号去重
+    expect((await create(req({ name: "逆转录试剂盒", brand: "Thermo", catalog_no: "K1622" }))).status).toBe(201);
+    expect((await create(req({ name: "另一个名字", brand: "赛默飞", catalog_no: " k1622 " }))).status).toBe(409);
+  });
+  it("采购记录匹配：本人申请、近期收货的排前面，且返回已登记盒数", async () => {
     const items = (await json(await purchases(new Request("http://localhost/x?q=示例试剂盒")))).body.items;
     expect(items.map((m: { id: number }) => m.id)).toEqual([2, 1]);
+    expect(items.map((m: { registered_count: number }) => m.registered_count)).toEqual([0, 0]);
     as(bob);
     expect((await json(await purchases(new Request("http://localhost/x?q=示例试剂盒")))).body.items[0].id).toBe(1);
   });
@@ -117,6 +131,8 @@ describe("实物：入库、开封、用完、打印组分管码", () => {
     const [{ id }] = (await pg.query<{ id: number }>("SELECT id FROM reagent_products WHERE catalog_no = 'TR053'")).rows;
     const r = await json(await stockIn(req({ count: 2, expires_on: "2027-06-30", container_id: 31, material_id: 2, printer_id: 9 }), idCtx(id)));
     expect(r.status).toBe(201);
+    const matched = (await json(await purchases(new Request("http://localhost/x?q=示例试剂盒")))).body.items.find((m: { id: number }) => m.id === 2);
+    expect(matched?.registered_count).toBe(2);
     expect(r.body.ids).toHaveLength(2);
     expect(new Set(r.body.codes).size).toBe(2);
     const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -200,6 +216,8 @@ describe("扫码登记试剂（一瓶一码）与扫盒子码放入", () => {
     const placed = await json(await place(req({ container_id: 31 })));
     expect(placed.body).toMatchObject({ kind: "reagent_item", container_name: "试剂盒子" });
     expect((await json(await view(req(undefined, "GET"), codeCtx("RGAAAA2")))).body.item.place).toContain("试剂盒子");
+    const afterPlaceScan = (await json(await boxScan(req(undefined, "GET"), idCtx(31)))).body;
+    expect(afterPlaceScan.reagents.some((rg: { name: string }) => rg.name === "示例缓冲液")).toBe(true);
   });
   it("选已有品种登记、带采购记录；已用完的不能再放", async () => {
     await pg.query("INSERT INTO qr_codes(code, status, created_by) VALUES ('RGBBBB2', 'blank', 1)");
@@ -212,5 +230,23 @@ describe("扫码登记试剂（一瓶一码）与扫盒子码放入", () => {
     expect(new Date(item.received_at).toISOString()).toBe("2026-11-30T02:00:00.000Z");
     await patchItem(req({ status: "used_up" }, "PATCH"), idCtx(item.id));
     expect((await json(await boxScan(req(undefined, "GET"), idCtx(31)))).body.pending_place).toBeNull();
+  });
+  it("试剂实物/组分纳入标签数据源，且细胞待补录占位记录可区分与过滤", async () => {
+    vi.stubEnv("LAB_PUBLIC_URL", "http://10.0.0.1:3000");
+    const dbFn = async <T = Record<string, unknown>>(s: string, p?: unknown[]) => (await pg.query(s, p)).rows as T[];
+    const listed = await listSourceItems(dbFn, "reagents", new URLSearchParams(), alice as never);
+    expect(listed.items.length).toBeGreaterThan(0);
+    const expanded = await expandReagentComponents(dbFn, listed.items.slice(0, 1));
+    expect(expanded.length).toBeGreaterThanOrEqual(1);
+    const codeMap = await qrCodesFor("reagents", "qr-name", expanded, alice.id);
+    expect(codeMap?.size).toBe(expanded.length);
+
+    await pg.query("INSERT INTO cell_inventory(cell_name, tube_count, entry_status) VALUES ('待补录细胞', 2, 'pending')");
+    await pg.query("INSERT INTO cell_inventory(cell_name, rack_no, layer_no, tube_count, entry_status) VALUES ('完整细胞', 1, 1, 2, 'complete')");
+    const allCells = await listSourceItems(dbFn, "cells", new URLSearchParams(), alice as never);
+    expect(allCells.items.find((x) => x.cell_name === "待补录细胞")?.entry_status).toBe("pending");
+    const completeOnly = await listSourceItems(dbFn, "cells", new URLSearchParams({ hide_pending: "1" }), alice as never);
+    expect(completeOnly.items.some((x) => x.cell_name === "待补录细胞")).toBe(false);
+    expect(completeOnly.items.some((x) => x.cell_name === "完整细胞")).toBe(true);
   });
 });

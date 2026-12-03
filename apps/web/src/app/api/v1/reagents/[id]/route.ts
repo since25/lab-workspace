@@ -2,7 +2,7 @@ import { audit } from "@/lib/audit";
 import { requireScanUser, requireUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { HttpError, handle, ok, readJson } from "@/lib/http";
-import { canManage, duplicateError, loadProduct, parseProduct, saveComponents } from "@/lib/reagents";
+import { canManage, duplicateError, ensureNoDuplicateProduct, loadProduct, parseProduct, saveComponents } from "@/lib/reagents";
 
 // 品种详情：组分、附件、全部实物（任何登录成员）
 export const GET = handle(async (_req: Request, ctx: RouteContext<"/api/v1/reagents/[id]">) => {
@@ -18,6 +18,7 @@ export const PATCH = handle(async (req: Request, ctx: RouteContext<"/api/v1/reag
   const id = Number((await ctx.params).id);
   const p = parseProduct(await readJson(req));
   await withTransaction(async (c) => {
+    await ensureNoDuplicateProduct(c, p, id);
     try {
       const r = await c.query(
         `UPDATE reagent_products SET name=$2, kind=$3, brand=$4, catalog_no=$5, spec=$6, storage=$7, remarks=$8, updated_at=now() WHERE id=$1`,

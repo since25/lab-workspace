@@ -139,6 +139,20 @@ def create_app():
     def history_page():
         return render_template("history.html")
 
+    @app.get("/api/health")
+    def api_health():
+        nodes = []
+        for item in config.configured_printers():
+            if not item.get("node_url"):
+                continue
+            nodes.append({
+                "printer_key": item["id"],
+                "name": item["name"],
+                "node_url": item["node_url"],
+                **node.ping(item),
+            })
+        return jsonify({"status": "ok", "version": config.VERSION, "nodes": nodes})
+
     @app.get("/api/status")
     def api_status():
         printer_id = (request.args.get("printer_id") or "").strip()

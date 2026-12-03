@@ -7,6 +7,7 @@
 两者都要带请求头 X-Node-Token。只用标准库，不新增依赖。
 """
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -50,3 +51,29 @@ def status(cfg: dict, timeout: float = 3) -> dict:
 def send_raw(cfg: dict, data: bytes, doc_name: str, timeout: float = 5) -> int:
     result = _call(cfg, "POST", "/print", {"printer": cfg["printer_name"], "doc": doc_name}, data, timeout)
     return int(result.get("job") or 0)
+
+
+def ping(cfg: dict, timeout: float = 2.0) -> dict:
+    """探测局域网打印节点 /ping，返回可达性、耗时（ms）和版本号。"""
+    url = "%s/ping" % cfg["node_url"]
+    req = urllib.request.Request(url, method="GET")
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8-sig") or "{}")
+        ms = round((time.monotonic() - t0) * 1000)
+        return {
+            "ok": bool(data.get("ok", True)),
+            "version": str(data.get("version") or ""),
+            "latency_ms": ms,
+            "error": "",
+        }
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        ms = round((time.monotonic() - t0) * 1000)
+        reason = getattr(exc, "reason", exc)
+        return {
+            "ok": False,
+            "version": "",
+            "latency_ms": ms,
+            "error": "连不上打印节点 %s（%s）" % (cfg["node_url"], reason),
+        }

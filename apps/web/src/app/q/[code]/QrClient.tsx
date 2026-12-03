@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, errText } from "@/lib/client";
+import type { OcrStatus } from "@/lib/ocr-health";
 import BoxClient from "@/app/f/b/[id]/BoxClient";
 import { PhotoBox, Reprint } from "../shared";
 import { EMPTY_PRODUCT, KIND_LABEL, STATUS_LABEL, fmtSize, fmtTime, usePurchases, type ProductDraft } from "@/app/(app)/reagents/shared";
@@ -22,7 +23,7 @@ type ReagentItem = {
 };
 type View = {
   code: string; status: "blank" | "bound" | "void"; kind: "freezer_box" | "freezer_sample" | "cell_batch" | "reagent_item" | null;
-  preset_name: string; can_print: boolean; can_void?: boolean;
+  preset_name: string; can_print: boolean; can_void?: boolean; ocr_status?: OcrStatus;
   box_id?: number;
   limited?: boolean; sample?: Sample; mine?: boolean;
   cell?: Cell; takes?: { actor: string; count: number; created_at: string }[];
@@ -287,7 +288,7 @@ function SampleView({ view, reload, carryHint }: { view: View; reload: () => voi
       {carrying && (
         <div className="place-banner">
           <span>去扫要放进的盒子（10 分钟内）</span>
-          <PhotoBox onPlaced={(t) => { setCarrying(false); setMsg(t); reload(); }} />
+          <PhotoBox ocrStatus={view.ocr_status} onPlaced={(t) => { setCarrying(false); setMsg(t); reload(); }} />
         </div>
       )}
       <Kv rows={[["项目号", s.project_no], ["类型", s.sample_type], ["存入日期", s.stored_on], ["备注", s.remarks]]} />
@@ -471,7 +472,13 @@ function ReagentBind({ preset, onSubmit, onCancel }: { preset: string; onSubmit:
           ))}
           {purchases.map((m) => (
             <li key={`m${m.id}`} onClick={() => setPick({ product: { ...EMPTY_PRODUCT, kind: "commercial", name: m.item_name, brand: m.brand, spec: m.spec_model }, material_id: m.id })}>
-              <div><div className="box-name">{m.item_name}</div><div className="muted box-sub">采购 · {[m.brand, m.spec_model, m.requester, m.date].filter(Boolean).join(" · ")}</div></div>
+              <div>
+                <div className="box-name">
+                  {m.item_name}
+                  {m.registered_count > 0 && <span className="flag" style={{ marginLeft: 6 }}>已登记 {m.registered_count} 盒</span>}
+                </div>
+                <div className="muted box-sub">采购 · {[m.brand, m.spec_model, m.requester, m.date].filter(Boolean).join(" · ")}</div>
+              </div>
             </li>
           ))}
           {q.trim() && (
@@ -554,7 +561,7 @@ function ReagentView({ view, reload, carryHint }: { view: View; reload: () => vo
       {carrying && i.status !== "used_up" && (
         <div className="place-banner">
           <span>去扫要放进的盒子（10 分钟内）</span>
-          <PhotoBox onPlaced={(t) => { setCarrying(false); setMsg(t); reload(); }} />
+          <PhotoBox ocrStatus={view.ocr_status} onPlaced={(t) => { setCarrying(false); setMsg(t); reload(); }} />
         </div>
       )}
       <Kv

@@ -87,7 +87,10 @@ function NewProduct({ onClose }: { onClose: () => void }) {
             <ul className="kv">
               {purchases.map((p) => (
                 <li key={p.id} style={{ cursor: "pointer" }} onClick={() => setDraft(fromPurchase(p, draft))}>
-                  <span>{p.item_name}</span>
+                  <span>
+                    {p.item_name}
+                    {p.registered_count > 0 && <span className="flag" style={{ marginLeft: 6 }}>已登记 {p.registered_count} 盒</span>}
+                  </span>
                   <span className="muted">{[p.brand, p.spec_model, p.requester, p.date].filter(Boolean).join(" · ")}</span>
                 </li>
               ))}

@@ -2,6 +2,7 @@ import { audit } from "@/lib/audit";
 import { requireScanUser, requireUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { HttpError, handle, ok, readJson, str } from "@/lib/http";
+import { voidQrCodesForTarget } from "@/lib/qr";
 import { ITEM_STATUS, canManage, parseItem } from "@/lib/reagents";
 
 // 修改实物（扫码页与网页都用）：{status?: unopened|in_use|used_up, expires_on?, opened_on?, location?}
@@ -43,6 +44,7 @@ export const DELETE = handle(async (req: Request, ctx: RouteContext<"/api/v1/rea
     if (!old) throw new HttpError(404, "试剂已不在系统里");
     if (!canManage(user, old.operator_id)) throw new HttpError(403, "只有入库人或管理员可以删除");
     await c.query("DELETE FROM reagent_items WHERE id = $1", [id]);
+    await voidQrCodesForTarget(c, "reagent_item", id, user.id);
     await audit(user.id, "reagent_item.delete", "reagent_item", id, { name: old.name, product_id: old.product_id }, req, c);
   });
   return ok({ ok: true });

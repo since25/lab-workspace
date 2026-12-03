@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, errText } from "@/lib/client";
+import type { OcrStatus } from "@/lib/ocr-health";
 import { QR_MAX_EDGE, shrinkImage } from "@/lib/shrink-image";
 
 // 扫码页公共部件（docs/lab-qr-codes.md 4.4、7.3）
@@ -114,11 +115,12 @@ export function Reprint({ code, onClose }: { code: string; onClose: () => void }
   );
 }
 
-// 【拍盒子码】：拍一张盒子二维码照片，认出盒子后直接放入
-export function PhotoBox({ onPlaced }: { onPlaced: (text: string) => void }) {
+// 【拍盒子码】：拍一张盒子二维码照片，认出盒子后直接放入；OCR 不可用时直接降级提示
+export function PhotoBox({ onPlaced, ocrStatus }: { onPlaced: (text: string) => void; ocrStatus?: OcrStatus }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const unavailable = ocrStatus !== undefined && !ocrStatus.ok;
   async function pick(file: File | undefined) {
     if (!file) return;
     setBusy(true);
@@ -142,7 +144,14 @@ export function PhotoBox({ onPlaced }: { onPlaced: (text: string) => void }) {
   return (
     <>
       <input ref={input} type="file" accept="image/*" capture="environment" hidden onChange={(e) => pick(e.target.files?.[0])} />
-      <button onClick={() => input.current?.click()} disabled={busy}>{busy ? "识别中…" : "📷 拍盒子码"}</button>
+      <button onClick={() => input.current?.click()} disabled={busy || unavailable}>
+        {busy ? "识别中…" : "📷 拍盒子码"}
+      </button>
+      {unavailable && (
+        <span className="muted" style={{ fontSize: 12 }}>
+          {ocrStatus?.reason || "拍照识别服务不可用，请直接扫盒子二维码"}
+        </span>
+      )}
       {error && <p className="error">{error}</p>}
     </>
   );

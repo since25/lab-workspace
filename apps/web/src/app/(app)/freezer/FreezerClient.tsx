@@ -1,10 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, errText } from "@/lib/client";
 import { CONTAINER_WORD, KIND_LABELS, SAMPLE_LABELS, TEMPERATURES, formatLocation, parseSampleLines, rackCellLabel, tempLabel } from "@/lib/freezer";
 import Combobox from "../Combobox";
+import { STATUS_LABEL } from "../reagents/shared";
 import FreezerMap from "./FreezerMap";
 import {
   type Container, type ContainerForm, EMPTY_CONTAINER, type Freezer, type Rack, type Sample,
@@ -34,6 +36,8 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
   const [owner, setOwner] = useState("");
   const [filter, setFilter] = useState({ q: "", status: "stored", container: "" });
   const [samples, setSamples] = useState<Sample[]>([]);
+  const [boxReagentsData, setBoxReagentsData] = useState<{ container: string; rows: { id: number; product_id: number; name: string; brand: string; catalog_no: string; spec: string; status: string; expires_on: string | null; operator_name: string | null }[] } | null>(null);
+  const boxReagents = filter.container && boxReagentsData?.container === filter.container ? boxReagentsData.rows : [];
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [containers, setContainers] = useState<Container[]>([]);
   const [freezers, setFreezers] = useState<Freezer[]>([]);
@@ -121,6 +125,16 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
     const t = setTimeout(loadSamples, 200);
     return () => clearTimeout(t);
   }, [loadSamples]);
+  useEffect(() => {
+    if (!filter.container) return;
+    let cancelled = false;
+    const cid = filter.container;
+    api<{ reagents: { id: number; product_id: number; name: string; brand: string; catalog_no: string; spec: string; status: string; expires_on: string | null; operator_name: string | null }[] | null }>(`/api/v1/freezer/containers/${cid}/scan`).then(
+      (d) => { if (!cancelled) setBoxReagentsData({ container: cid, rows: d.reagents ?? [] }); },
+      () => { if (!cancelled) setBoxReagentsData({ container: cid, rows: [] }); }
+    );
+    return () => { cancelled = true; };
+  }, [filter.container]);
   // 只对当前列表里看得见、且是自己的勾选项操作（切换冰箱或筛选后，被隐藏的勾选不计入）
   const mineSamples = readOnly ? [] : samples.filter((s) => s.owner_id === userId);
   const selectedIds = mineSamples.filter((s) => selected.has(s.id)).map((s) => s.id);
@@ -316,13 +330,35 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
             当前显示 {samples.length} 管。
             {readOnly ? "每管的流转记录在「详情」里查看。" : "勾选样品后可批量取出或转移到其他盒子/框（可当场新建），每管的流转记录在「编辑」里查看。公共框里别人存的样品只能查看。"}
           </p>
+          {filter.container && boxReagents.length > 0 && (
+            <div className="panel" style={{ marginTop: 16 }}>
+              <h3 style={{ marginTop: 0 }}>盒内试剂（{boxReagents.length}）</h3>
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>试剂名称</th><th>品牌 / 货号</th><th>规格</th><th>状态</th><th>有效期</th><th>经手人</th></tr></thead>
+                  <tbody>
+                    {boxReagents.map((r) => (
+                      <tr key={r.id}>
+                        <td className="text-col"><Link href={`/reagents/${r.product_id}`}>{r.name}</Link></td>
+                        <td>{[r.brand, r.catalog_no].filter(Boolean).join(" · ")}</td>
+                        <td>{r.spec}</td>
+                        <td className="nw">{STATUS_LABEL[r.status] ?? r.status}</td>
+                        <td className="nw">{r.expires_on ?? ""}</td>
+                        <td className="nw">{r.operator_name ?? ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </>
       ) : (
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>{CONTAINER_WORD}</th><th>位置</th><th>在库样品</th><th>备注</th>
+                <th>{CONTAINER_WORD}</th><th>位置</th><th>在库样品</th><th>盒内试剂</th><th>备注</th>
                 {readOnly && <th>存放人</th>}
                 <th></th>
               </tr>
@@ -333,10 +369,11 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
                   <td className="text-col">{c.is_shared && <span className="tag">公共</span>}{KIND_LABELS[c.kind]}「{c.name}」</td>
                   <td className="text-col">{formatLocation(c)}</td>
                   <td className="num">{c.sample_count}</td>
+                  <td className="num">{c.reagent_count ? c.reagent_count : ""}</td>
                   <td className="text-col">{c.remarks}</td>
                   {readOnly && <td className="nw">{c.owner_name}</td>}
                   <td className="actions">
-                    <button className="link" onClick={() => { setFilter({ q: "", status: "stored", container: String(c.id) }); setView("samples"); }}>查看样品</button>
+                    <button className="link" onClick={() => { setFilter({ q: "", status: "stored", container: String(c.id) }); setView("samples"); }}>查看内容</button>
                     {canPrint && c.kind === "box" && (
                       <button className="link" onClick={() => router.push(`/label-print?source=freezer_box&ids=${c.id}`)}>▦ 打印盒子码</button>
                     )}
@@ -352,7 +389,7 @@ export default function FreezerClient({ userId, isAdmin, canViewAll, canPrint }:
                 </tr>
               ))}
               {!shownContainers.length && (
-                <tr><td colSpan={6} className="muted">没有盒子/框</td></tr>
+                <tr><td colSpan={7} className="muted">没有盒子/框</td></tr>
               )}
             </tbody>
           </table>

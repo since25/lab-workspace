@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import { api, errText } from "@/lib/client";
 import { KIND_LABELS, rackCellLabel } from "@/lib/freezer";
 import { type Container, type ContainerForm, EMPTY_CONTAINER, type Freezer, type Rack, type Sample } from "./types";
+import { STATUS_LABEL } from "../reagents/shared";
+import Link from "next/link";
 
 type LayoutFreezer = Freezer & { shelf_count: number; racks_per_shelf: number };
 
@@ -142,7 +144,7 @@ export default function FreezerMap({
                   {shelfLoose.map((c) => (
                     <button key={c.id} className={`chip${c.id === containerId ? " selected" : ""}`} onClick={() => { setContainerId(c.id === containerId ? null : c.id); setRackId(null); setMoving(null); }}>
                       {c.is_shared && <span className="tag">公共</span>}
-                      {KIND_LABELS[c.kind]}「{c.name}」{c.rack_no ? ` · ${c.rack_no}号架位` : ""} · {c.sample_count} 管
+                      {KIND_LABELS[c.kind]}「{c.name}」{c.rack_no ? ` · ${c.rack_no}号架位` : ""} · {c.sample_count} 管{c.reagent_count ? ` · ${c.reagent_count} 试剂` : ""}
                     </button>
                   ))}
                 </div>
@@ -238,7 +240,7 @@ function RackGrid({ rack, boxes, canUse, moving, selectedId, onEmpty, onBox }: {
                 return (
                   <button key={d} className={`cell box${box.id === selectedId ? " selected" : ""}`} onClick={() => onBox(box)} title={box.remarks || undefined}>
                     <span className="cell-name">{box.name}</span>
-                    <span className="muted">{box.sample_count} 管</span>
+                    <span className="muted">{box.sample_count} 管{box.reagent_count ? ` / ${box.reagent_count} 试剂` : ""}</span>
                   </button>
                 );
               }
@@ -257,15 +259,21 @@ function RackGrid({ rack, boxes, canUse, moving, selectedId, onEmpty, onBox }: {
   );
 }
 
-// 选中盒子/框后的详情：样品清单 + 操作
+// 选中盒子/框后的详情：样品清单 + 盒内试剂 + 操作
+interface BoxReagentRow {
+  id: number; product_id: number; name: string; brand: string; catalog_no: string; spec: string;
+  status: string; expires_on: string | null; opened_on: string | null; operator_name: string | null;
+}
+
 function ContainerPanel({ c, userId, isAdmin, readOnly, onStore, onEdit, onMove, onShowSamples }: {
   c: Container; userId: number; isAdmin: boolean; readOnly: boolean;
   onStore: () => void; onEdit: () => void; onMove: () => void; onShowSamples: () => void;
 }) {
   // 结果带上对应的盒子与在库数，换了盒子或数量变化时视为未加载
-  const key = `${c.id}-${c.sample_count}-${readOnly}`;
-  const [loaded, setLoaded] = useState<{ key: string; samples: Sample[] } | null>(null);
+  const key = `${c.id}-${c.sample_count}-${c.reagent_count ?? 0}-${readOnly}`;
+  const [loaded, setLoaded] = useState<{ key: string; samples: Sample[]; reagents: BoxReagentRow[] } | null>(null);
   const samples = loaded?.key === key ? loaded.samples : null;
+  const reagents = loaded?.key === key ? loaded.reagents : [];
   const mine = c.owner_id === userId;
   const canStore = !readOnly && (mine || c.is_shared);
   const canEdit = !readOnly && (mine || (c.is_shared && isAdmin));
@@ -273,9 +281,12 @@ function ContainerPanel({ c, userId, isAdmin, readOnly, onStore, onEdit, onMove,
   useEffect(() => {
     const sp = new URLSearchParams({ container: String(c.id), status: "stored" });
     if (readOnly) sp.set("scope", "all");
-    api<{ samples: Sample[] }>(`/api/v1/freezer/samples?${sp}`).then(
-      (d) => setLoaded({ key, samples: d.samples }),
-      () => setLoaded({ key, samples: [] })
+    Promise.all([
+      api<{ samples: Sample[] }>(`/api/v1/freezer/samples?${sp}`),
+      api<{ reagents: BoxReagentRow[] | null }>(`/api/v1/freezer/containers/${c.id}/scan`).catch(() => ({ reagents: [] })),
+    ]).then(
+      ([sd, rd]) => setLoaded({ key, samples: sd.samples, reagents: rd.reagents ?? [] }),
+      () => setLoaded({ key, samples: [], reagents: [] })
     );
   }, [key, c.id, readOnly]);
 
@@ -286,6 +297,7 @@ function ContainerPanel({ c, userId, isAdmin, readOnly, onStore, onEdit, onMove,
         {c.is_shared && <span className="tag">公共</span>}
         <span className="muted">
           {c.tier_no && c.depth_no ? `${c.rack_no}号架 ${rackCellLabel(c.tier_no, c.depth_no)}` : `第 ${c.shelf_no} 层`} · {c.owner_name} 建 · 在库 {c.sample_count} 管
+          {c.reagent_count ? ` · ${c.reagent_count} 盒试剂` : ""}
         </span>
         <span className="spacer" style={{ flex: 1 }} />
         {canStore && <button className="primary" onClick={onStore}>存入样品</button>}
@@ -296,23 +308,49 @@ function ContainerPanel({ c, userId, isAdmin, readOnly, onStore, onEdit, onMove,
       {c.remarks && <p className="muted">备注：{c.remarks}</p>}
       {samples === null ? (
         <p className="muted">加载中…</p>
-      ) : !samples.length ? (
-        <p className="muted">里面没有在库样品。</p>
+      ) : !samples.length && !reagents.length ? (
+        <p className="muted">里面没有在库样品或试剂。</p>
       ) : (
-        <div className="table-wrap" style={{ maxHeight: 280, overflowY: "auto" }}>
-          <table>
-            <thead><tr><th>样品信息</th><th>项目号</th><th>样品类型</th><th>备注</th><th>存入日期</th>{(c.is_shared || readOnly) && <th>存放人</th>}</tr></thead>
-            <tbody>
-              {samples.map((s) => (
-                <tr key={s.id}>
-                  <td className="text-col">{s.name}</td><td>{s.project_no}</td><td>{s.sample_type}</td><td className="text-col">{s.remarks}</td>
-                  <td className="nw">{s.stored_on}</td>
-                  {(c.is_shared || readOnly) && <td className="nw">{s.owner_name}{s.owner_id === userId && "（我）"}</td>}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          {samples.length > 0 && (
+            <div className="table-wrap" style={{ maxHeight: 280, overflowY: "auto" }}>
+              <table>
+                <thead><tr><th>样品信息</th><th>项目号</th><th>样品类型</th><th>备注</th><th>存入日期</th>{(c.is_shared || readOnly) && <th>存放人</th>}</tr></thead>
+                <tbody>
+                  {samples.map((s) => (
+                    <tr key={s.id}>
+                      <td className="text-col">{s.name}</td><td>{s.project_no}</td><td>{s.sample_type}</td><td className="text-col">{s.remarks}</td>
+                      <td className="nw">{s.stored_on}</td>
+                      {(c.is_shared || readOnly) && <td className="nw">{s.owner_name}{s.owner_id === userId && "（我）"}</td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {reagents.length > 0 && (
+            <div style={{ marginTop: samples.length ? 12 : 0 }}>
+              <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>盒内试剂（{reagents.length}）</h3>
+              <div className="table-wrap" style={{ maxHeight: 220, overflowY: "auto" }}>
+                <table>
+                  <thead><tr><th>试剂名称</th><th>品牌 / 货号</th><th>规格</th><th>状态</th><th>有效期</th><th>经手人</th></tr></thead>
+                  <tbody>
+                    {reagents.map((r) => (
+                      <tr key={r.id}>
+                        <td className="text-col"><Link href={`/reagents/${r.product_id}`}>{r.name}</Link></td>
+                        <td>{[r.brand, r.catalog_no].filter(Boolean).join(" · ")}</td>
+                        <td>{r.spec}</td>
+                        <td className="nw">{STATUS_LABEL[r.status] ?? r.status}</td>
+                        <td className="nw">{r.expires_on ?? ""}</td>
+                        <td className="nw">{r.operator_name ?? ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

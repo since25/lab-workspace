@@ -55,6 +55,7 @@ const ADMIN_GROUP: NavGroup = {
     { href: "/admin/label-templates", label: "标签模板" },
     { href: "/admin/materials", label: "物料审批" },
     { href: "/admin/materials/reconcile", label: "库存校对" },
+    { href: "/admin/health", label: "服务状态" },
     { href: "/admin/audit", label: "操作记录" },
   ],
 };

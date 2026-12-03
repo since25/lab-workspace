@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { checkContainerPlace, ownContainer, parseContainerInput, samePlace } from "@/lib/freezer-server";
 import { HttpError, handle, ok, readJson } from "@/lib/http";
+import { voidQrCodesForTarget } from "@/lib/qr";
 
 const FIELDS = ["freezer_id", "kind", "name", "shelf_no", "rack_no", "slot_no", "tier_no", "depth_no", "is_shared", "remarks"] as const;
 
@@ -33,7 +34,7 @@ export const PATCH = handle(async (req: Request, ctx: RouteContext<"/api/v1/free
   return ok({ ok: true, warning });
 });
 
-// 只能删除没有在库样品的容器；其中已取出样品的记录保留，位置置空
+// 只能删除没有在库样品和未用完试剂的容器；其中已取出样品和已用完试剂的记录保留，位置置空
 export const DELETE = handle(async (req: Request, ctx: RouteContext<"/api/v1/freezer/containers/[id]">) => {
   const user = await requireUser();
   const id = Number((await ctx.params).id);
@@ -41,7 +42,10 @@ export const DELETE = handle(async (req: Request, ctx: RouteContext<"/api/v1/fre
     const old = await ownContainer(c, user, id);
     const r = await c.query("SELECT 1 FROM freezer_samples WHERE container_id = $1 AND status = 'stored' LIMIT 1", [id]);
     if (r.rowCount) throw new HttpError(409, "里面还有在库样品（含其他人放在公共框里的），请先取出或转移");
+    const rg = await c.query("SELECT 1 FROM reagent_items WHERE container_id = $1 AND status IN ('unopened', 'in_use') LIMIT 1", [id]);
+    if (rg.rowCount) throw new HttpError(409, "盒内还有未用完的试剂，请先移出再删除");
     await c.query("DELETE FROM freezer_containers WHERE id = $1", [id]);
+    await voidQrCodesForTarget(c, "freezer_box", id, user.id);
     const snapshot = Object.fromEntries(FIELDS.map((k) => [k, old[k] ?? null]));
     await audit(user.id, "freezer_container.delete", "freezer_container", id, { snapshot }, req, c);
   });

@@ -97,24 +97,35 @@ describe("盒子二维码标签", () => {
     vi.stubEnv("LAB_PUBLIC_URL", "10.0.0.1:3000");
     expect(() => qrUrl("ABCDEFG")).toThrow(/LAB_PUBLIC_URL/);
   });
-  it("二维码标签行：名称大字、其余只打值、带该记录的码；盒子用大码、样品用贴管小码；没有码的记录照旧加前缀", () => {
+  it("二维码标签行：统一使用「 · 」分隔、细胞代次补 P 前缀、盒子用大码/其余用贴管小码；非二维码模板照旧加前缀", () => {
     vi.stubEnv("LAB_PUBLIC_URL", "http://10.0.0.1:3000");
-    const codes = new Map([[9, "ABCDEFG"]]);
+    const codes = new Map<number | string, string>([[9, "ABCDEFG"], ["9:101", "CMPAA22"]]);
     expect(labelRows([{ id: 9, name: "示例盒", position: "-80 1号 · 2层 · 3架" }], "freezer_box", ["name", "position"], undefined, codes)).toEqual([
       { sample: "示例盒", note: "-80 1号 · 2层 · 3架", qr: "http://10.0.0.1:3000/q/ABCDEFG", qr_small: false },
     ]);
-    expect(labelRows([{ id: 9, name: "示例样品", project_no: "P1" }], "freezer", ["name", "project_no"], undefined, codes)).toEqual([
-      { sample: "示例样品", note: "P1", qr: "http://10.0.0.1:3000/q/ABCDEFG", qr_small: true },
+    expect(labelRows([{ id: 9, name: "示例样品", project_no: "P1", sample_type: "质粒" }], "freezer", ["name", "project_no", "sample_type"], undefined, codes)).toEqual([
+      { sample: "示例样品", note: "P1 · 质粒", qr: "http://10.0.0.1:3000/q/ABCDEFG", qr_small: true },
+    ]);
+    expect(labelRows([{ id: 9, cell_name: "示例细胞", passage: "5", frozen_on: "2026-10-24" }], "cells", ["cell_name", "passage", "frozen_on"], undefined, codes)).toEqual([
+      { sample: "示例细胞", note: "P5 · 2026-10-24", qr: "http://10.0.0.1:3000/q/ABCDEFG", qr_small: true },
+    ]);
+    expect(labelRows([
+      { id: 9, name: "示例试剂盒", received_on: "2026-10-24", expires_on: "2027-06-30" },
+      { id: 9, _is_component: true, component_id: 101, name: "示例试剂盒", component_code: "TR053A", component_name: "缓冲液" },
+    ], "reagents", ["name", "received_on", "expires_on"], undefined, codes)).toEqual([
+      { sample: "示例试剂盒", note: "2026-10-24 · 2027-06-30", qr: "http://10.0.0.1:3000/q/ABCDEFG", qr_small: true },
+      { sample: "TR053A", note: "示例试剂盒 · 缓冲液", qr: "http://10.0.0.1:3000/q/CMPAA22", qr_small: true },
     ]);
     expect(labelRows([{ id: 3, cell_name: "示例细胞", passage: "5" }], "cells", ["cell_name", "passage"])).toEqual([
       { sample: "示例细胞", note: "代次：5" },
     ]);
   });
-  it("冰箱盒子只用二维码模板；二维码模板只用于盒子、样品、细胞；不开放自定义模板", async () => {
+  it("冰箱盒子只用二维码模板；二维码模板只用于盒子、样品、细胞和试剂实物；不开放自定义模板", async () => {
     expect(() => checkTemplateForSource("freezer_box", "qr-name")).not.toThrow();
     expect(() => checkTemplateForSource("freezer_box", "name-detail")).toThrow();
     expect(() => checkTemplateForSource("freezer", "qr-name")).not.toThrow();
     expect(() => checkTemplateForSource("cells", "qr-name")).not.toThrow();
+    expect(() => checkTemplateForSource("reagents", "qr-name")).not.toThrow();
     expect(() => checkTemplateForSource("assets", "qr-name")).toThrow();
     expect((await resolveTemplate(mocks.query, "freezer_box", {})).template).toBe("qr-name");
     await expect(resolveTemplate(mocks.query, "materials", { template: "qr-name" })).rejects.toThrow();

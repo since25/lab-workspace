@@ -6,6 +6,9 @@ import { boxAccess } from "./freezer-box";
 import { CONTAINER_SQL } from "./freezer-server";
 import { HttpError, str } from "./http";
 import { normalizeCode, type QrKind } from "./qr";
+import { QR_MAX_SAMPLE, formatPassage, formatQrDetails, shortPosition, truncateQrText } from "./qr-label-format";
+
+export { shortPosition };
 
 // 扫码后各类对象的页面数据、权限与标签文字（docs/lab-qr-codes.md 第 3、4、8 节）
 
@@ -116,26 +119,20 @@ export function canBindBox(user: SessionUser, box: { owner_id: number; is_shared
   return a === "owner" || a === "shared";
 }
 
-// 盒子短写位置（标签用）：「-80 1号 · 2层 · 3架 · 3-2」
-export function shortPosition(ct: ContainerPos & { freezer_name: string }) {
-  return [
-    ct.freezer_name, `${ct.shelf_no}层`, ct.rack_no ? `${ct.rack_no}架` : "",
-    ct.tier_no && ct.depth_no ? `${ct.tier_no}-${ct.depth_no}` : ct.slot_no ? `${ct.slot_no}格` : "",
-  ].filter(Boolean).join(" · ");
-}
-
-// 标签文字：左侧二维码，右侧大字一行 + 小字一行
+// 标签文字：左侧二维码，右侧大字一行 + 小字一行（与桌面批量二维码打印共用分隔与截断规则）
 export async function labelTextFor(row: CodeRow, c: Db = db): Promise<{ sample: string; note: string }> {
-  if (row.status === "blank" || !row.target_kind) return { sample: row.preset_name || row.code, note: row.preset_name ? row.code : "" };
+  if (row.status === "blank" || !row.target_kind) {
+    return { sample: truncateQrText(row.preset_name || row.code, QR_MAX_SAMPLE), note: formatQrDetails([row.preset_name ? row.code : ""]) };
+  }
   if (row.target_kind === "freezer_box") {
     const box = await loadBox(row.target_id!, c);
     if (!box) throw new HttpError(404, "这个盒子已不在系统里");
-    return { sample: box.name, note: shortPosition(box) };
+    return { sample: truncateQrText(box.name, QR_MAX_SAMPLE), note: formatQrDetails([shortPosition(box)]) };
   }
   if (row.target_kind === "freezer_sample") {
     const r = await loadSample(row.target_id!, c);
     if (!r) throw new HttpError(404, "样品已不在系统里");
-    return { sample: r.sample.name, note: [r.sample.stored_on, r.container?.name].filter(Boolean).join(" · ") };
+    return { sample: truncateQrText(r.sample.name, QR_MAX_SAMPLE), note: formatQrDetails([r.sample.stored_on, r.container?.name]) };
   }
   if (row.target_kind === "reagent_item") {
     const r = (await c.query(
@@ -148,12 +145,23 @@ export async function labelTextFor(row: CodeRow, c: Db = db): Promise<{ sample: 
     )).rows[0] as Record<string, string | null> | undefined;
     if (!r) throw new HttpError(404, "试剂已不在系统里");
     // 组分管码：大字为组分编号（或名称），小字为品种名；实物码：大字为品种名，小字为日期与有效期
-    if (r.comp_code || r.comp_name) return { sample: String(r.comp_code || r.comp_name), note: [r.name, r.comp_code ? r.comp_name : ""].filter(Boolean).join(" · ") };
-    return { sample: String(r.name), note: [r.received, r.expires_on ? `有效期 ${r.expires_on}` : ""].filter(Boolean).join(" · ") };
+    if (r.comp_code || r.comp_name) {
+      return {
+        sample: truncateQrText(String(r.comp_code || r.comp_name), QR_MAX_SAMPLE),
+        note: formatQrDetails([r.name, r.comp_code ? r.comp_name : ""]),
+      };
+    }
+    return {
+      sample: truncateQrText(String(r.name), QR_MAX_SAMPLE),
+      note: formatQrDetails([r.received, r.expires_on ? `有效期 ${r.expires_on}` : ""]),
+    };
   }
   const cell = (await c.query(CELL_VIEW_SQL, [row.target_id])).rows[0] as Record<string, unknown> | undefined;
   if (!cell) throw new HttpError(404, "细胞记录已不在系统里");
-  return { sample: String(cell.cell_name), note: [cell.passage ? `P${String(cell.passage).replace(/^P/i, "")}` : "", cell.frozen_on].filter(Boolean).join(" · ") };
+  return {
+    sample: truncateQrText(String(cell.cell_name), QR_MAX_SAMPLE),
+    note: formatQrDetails([formatPassage(cell.passage), String(cell.frozen_on ?? "")]),
+  };
 }
 
 export const locationText = (ct: ContainerPos | null) => (ct ? formatLocation(ct) : "");

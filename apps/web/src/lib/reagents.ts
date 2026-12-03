@@ -5,6 +5,7 @@ import type { PoolClient } from "pg";
 import type { SessionUser } from "./auth";
 import { query } from "./db";
 import { HttpError, str } from "./http";
+import { canonicalBrand, cleanItemName, cleanSpec, stockIdentityKey } from "./stock-normalize";
 
 // 试剂档案（docs/lab-qr-codes.md 第 5 节）：品种（货号可选）→ 组分、附件、实物（一盒 / 一瓶一张码）
 
@@ -24,7 +25,8 @@ const limited = (v: unknown, label: string, max: number) => {
 export type ComponentInput = { id: number | null; code: string; name: string; storage: string };
 
 export function parseProduct(body: Record<string, unknown>) {
-  const name = limited(body.name, "名称", 120);
+  const rawName = limited(body.name, "名称", 120);
+  const name = cleanItemName(rawName).slice(0, 120);
   if (!name) throw new HttpError(400, "名称不能为空");
   const kind = str(body.kind) || "commercial";
   if (!(kind in KINDS)) throw new HttpError(400, "类型只能是商品化、自配或其他");
@@ -37,17 +39,45 @@ export function parseProduct(body: Record<string, unknown>) {
       if (c.code || c.name) components.push(c);
     }
   }
+  const rawBrand = limited(body.brand, "品牌", 80);
+  const rawSpec = limited(body.spec, "规格", 80);
   return {
     name, kind: kind as Kind,
-    brand: limited(body.brand, "品牌", 80),
+    brand: canonicalBrand(rawBrand).slice(0, 80),
     catalog_no: limited(body.catalog_no, "货号", 60),
-    spec: limited(body.spec, "规格", 80),
+    spec: cleanSpec(rawSpec, rawName).slice(0, 80),
     storage: limited(body.storage, "存放条件", 80),
     remarks: limited(body.remarks, "备注", 500),
     components: body.components === undefined ? null : components,
   };
 }
 export type ProductInput = ReturnType<typeof parseProduct>;
+
+const squashKey = (v: string) => v.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+
+// 复用耗材清洗规则查重：品牌别名、脏写法、规格同义词、空格全半角均视为同一品种
+export async function ensureNoDuplicateProduct(c: Db, p: ProductInput, excludeId?: number) {
+  const brandKey = squashKey(canonicalBrand(p.brand));
+  if (p.catalog_no) {
+    const catKey = squashKey(p.catalog_no);
+    const rows = await c.query<{ id: number; brand: string; catalog_no: string }>(
+      `SELECT id, brand, catalog_no FROM reagent_products WHERE catalog_no <> ''${excludeId ? " AND id <> $1" : ""}`,
+      excludeId ? [excludeId] : []
+    );
+    if (rows.rows.some((r) => squashKey(canonicalBrand(r.brand)) === brandKey && squashKey(r.catalog_no) === catKey)) {
+      throw new HttpError(409, "已有同品牌同货号（或同名同品牌同规格）的品种，请直接选用");
+    }
+    return;
+  }
+  const targetKey = stockIdentityKey({ item_name: p.name, brand: p.brand, spec_model: p.spec });
+  const rows = await c.query<{ id: number; name: string; brand: string; spec: string }>(
+    `SELECT id, name, brand, spec FROM reagent_products WHERE catalog_no = ''${excludeId ? " AND id <> $1" : ""}`,
+    excludeId ? [excludeId] : []
+  );
+  if (rows.rows.some((r) => stockIdentityKey({ item_name: r.name, brand: r.brand, spec_model: r.spec }) === targetKey)) {
+    throw new HttpError(409, "已有同品牌同货号（或同名同品牌同规格）的品种，请直接选用");
+  }
+}
 
 // 唯一索引冲突转成中文提示
 export function duplicateError(e: unknown): never {
@@ -56,6 +86,7 @@ export function duplicateError(e: unknown): never {
 }
 
 export async function insertProduct(c: Db, p: ProductInput, userId: number): Promise<number> {
+  await ensureNoDuplicateProduct(c, p);
   try {
     const r = await c.query<{ id: number }>(
       `INSERT INTO reagent_products(name, kind, brand, catalog_no, spec, storage, remarks, created_by)
@@ -252,6 +283,8 @@ export async function matchPurchases(user: SessionUser, q: string) {
   const like = `%${q}%`;
   return query(
     `SELECT m.id, m.item_name, m.brand, m.spec_model, m.material_code, m.requester,
+            m.unit, m.quantity::float8 AS quantity, m.received_qty::float8 AS received_qty,
+            (SELECT count(*)::int FROM reagent_items i WHERE i.material_id = m.id) AS registered_count,
             to_char(coalesce(m.last_received_on, m.requested_on), 'YYYY-MM-DD') AS date
        FROM material_items m
       WHERE m.item_name <> '' AND (m.item_name ILIKE $1 OR m.brand ILIKE $1 OR m.spec_model ILIKE $1 OR m.material_code ILIKE $1)

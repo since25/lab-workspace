@@ -8,7 +8,7 @@ import type { LabelTemplate } from "@/lib/label-templates";
 import type { TemplateKey } from "@/lib/label-sources";
 import type { CustomImportOptions, CustomImportPreview } from "@/lib/label-custom-csv";
 
-type SourceKey = "materials" | "freezer" | "freezer_box" | "assets" | "cells" | "custom";
+type SourceKey = "materials" | "freezer" | "freezer_box" | "assets" | "cells" | "reagents" | "custom";
 type Item = Record<string, string | number | boolean> & { id: number };
 type Field = { key: string; label: string };
 type Printer = { id: number; printer_key: string; name: string; enabled: boolean; is_default: boolean; ready?: boolean; reason?: string; jobs?: number; notes?: string };
@@ -27,6 +27,7 @@ const SOURCES: { key: SourceKey; label: string; hint: string }[] = [
   { key: "freezer_box", label: "冰箱盒子", hint: "盒子二维码，手机扫码存取" },
   { key: "assets", label: "固定资产", hint: "设备与台账资产" },
   { key: "cells", label: "细胞冻存", hint: "冻存管、代次与位置" },
+  { key: "reagents", label: "试剂实物", hint: "试剂实物与组分管二维码" },
   { key: "custom", label: "自定义批次", hint: "上传 Excel / CSV / 粘贴表格生成批次" },
 ];
 
@@ -36,11 +37,11 @@ const TEMPLATES: { key: string; label: string; hint: string }[] = [
   { key: "name-only", label: "仅名称", hint: "超大名称，货架/抽屉" },
   { key: "qr-name", label: "二维码 + 文字", hint: "手机扫码查看与登记" },
 ];
-// 冰箱盒子只用二维码模板；冰箱样品、细胞冻存可选二维码模板；其余来源不能用（docs/lab-qr-codes.md 6）
-const QR_SOURCES: SourceKey[] = ["freezer_box", "freezer", "cells"];
+// 冰箱盒子只用二维码模板；冰箱样品、细胞冻存、试剂实物可选二维码模板；其余来源不能用（docs/lab-qr-codes.md 6）
+const QR_SOURCES: SourceKey[] = ["freezer_box", "freezer", "cells", "reagents"];
 const templatesFor = (source: SourceKey) =>
   source === "freezer_box" ? TEMPLATES.filter((t) => t.key === "qr-name") : TEMPLATES.filter((t) => t.key !== "qr-name" || QR_SOURCES.includes(source));
-const defaultTemplate = (source: SourceKey) => (source === "freezer_box" ? "qr-name" : "name-detail");
+const defaultTemplate = (source: SourceKey) => (source === "freezer_box" || source === "reagents" ? "qr-name" : "name-detail");
 
 const DEFAULT_FIELDS: Record<SourceKey, string[]> = {
   materials: ["item_name", "spec_model"],
@@ -48,6 +49,7 @@ const DEFAULT_FIELDS: Record<SourceKey, string[]> = {
   freezer_box: ["name", "position"],
   assets: ["asset_name", "asset_code", "spec_model"],
   cells: ["cell_name", "passage", "frozen_on", "location", "depositor"],
+  reagents: ["name", "received_on", "expires_on"],
   custom: [],
 };
 
@@ -80,6 +82,8 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
   const [copies, setCopies] = useState(1);
   const [media, setMedia] = useState<Media>(FALLBACK_MEDIA);
   const [byTubeCount, setByTubeCount] = useState(false);
+  const [withComponents, setWithComponents] = useState(false);
+  const [hidePending, setHidePending] = useState(false);
   const [tubeCountMap, setTubeCountMap] = useState<Record<number, number>>({});
   const [batches, setBatches] = useState<CustomBatch[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<number | null>(null);
@@ -116,13 +120,14 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
   const styleChanged = (Object.keys(defaultStyle) as (keyof LabelStyle)[]).some((key) => style[key] !== defaultStyle[key]);
   const nameOnly = baseTemplate === "name-only";
 
-  const load = async (nextSource = source, nextPage = page, nextSize = pageSize, nextQ = q, nextBatchId = selectedBatchId) => {
+  const load = async (nextSource = source, nextPage = page, nextSize = pageSize, nextQ = q, nextBatchId = selectedBatchId, nextHidePending = hidePending) => {
     setBusy("load");
     try {
       const batchParam = nextSource === "custom" && nextBatchId ? `&batch_id=${nextBatchId}` : "";
+      const pendingParam = nextSource === "cells" && nextHidePending ? "&hide_pending=1" : "";
       const [itemData, printerData, templateData, batchData] = await Promise.all([
         api<{ items: Item[]; total: number; page: number; page_size: number; fields: Field[]; columns: Field[]; batch_id?: number }>(
-          `/api/v1/label-print/items?source=${nextSource}&q=${encodeURIComponent(nextQ)}&page=${nextPage}&page_size=${nextSize}${batchParam}`),
+          `/api/v1/label-print/items?source=${nextSource}&q=${encodeURIComponent(nextQ)}&page=${nextPage}&page_size=${nextSize}${batchParam}${pendingParam}`),
         api<{ printers: Printer[] }>("/api/v1/label-print/printers"),
         api<{ templates: CustomTemplate[] }>(`/api/v1/label-print/templates?source=${nextSource}`),
         nextSource === "custom" ? api<{ batches: CustomBatch[] }>("/api/v1/label-print/custom-batches") : Promise.resolve({ batches: [] }),
@@ -195,10 +200,11 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
     setSelected(new Set());
     setPreview(null);
     setByTubeCount(false);
+    setWithComponents(false);
     setSelectedFields(DEFAULT_FIELDS[next]);
     setTemplate(defaultTemplate(next));
     setQ("");
-    void load(next, 1, pageSize, "", selectedBatchId);
+    void load(next, 1, pageSize, "", selectedBatchId, hidePending);
   }
 
   function handleBatchChange(newBatchId: number) {
@@ -365,7 +371,7 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
   }
 
   const previewRequest = JSON.stringify({
-    source, ids, fields: selectedFields, by_tube_count: byTubeCount,
+    source, ids, fields: selectedFields, by_tube_count: byTubeCount, with_components: withComponents,
     printer_id: printers.find((p) => String(p.id) === printerId)?.printer_key,
     ...templateBody(),
   });
@@ -430,7 +436,7 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
         method: "POST",
         body: JSON.stringify({
           request_id: newRequestId(),
-          source, ids, fields: selectedFields, by_tube_count: byTubeCount, ...templateBody(), printer_id: Number(printerId), copies,
+          source, ids, fields: selectedFields, by_tube_count: byTubeCount, with_components: withComponents, ...templateBody(), printer_id: Number(printerId), copies,
         }),
       });
       setNotice(`${result.message || `已送出 ${result.sent ?? preview.count} 张`}，打印机：${result.printer || "已选设备"}`);
@@ -462,6 +468,21 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
             </button>
           ))}
           <span className="spacer" />
+          {source === "cells" && (
+            <label style={{ display: "flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                style={{ minHeight: 0 }}
+                checked={hidePending}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setHidePending(next);
+                  void load("cells", 1, pageSize, q, selectedBatchId, next);
+                }}
+              />
+              隐藏待补录
+            </label>
+          )}
           <span className="muted">共 {total} 条 · 第 {page} / {pages} 页</span>
           <label className="field">搜索
             <input value={q} placeholder="名称 / 编码 / 代次 / 存放人" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void load(source, 1, pageSize); }} />
@@ -673,6 +694,9 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
                             style={source === "custom" ? { cursor: "cell", display: "inline-block", minWidth: 20 } : undefined}
                           >
                             {value(item, c.key)}
+                            {source === "cells" && idx === 0 && item.entry_status === "pending" && (
+                              <span className="flag" style={{ marginLeft: 6 }}>待补录</span>
+                            )}
                           </span>
                         )}
                       </td>
@@ -735,6 +759,20 @@ export default function LabelPrintPage({ isAdmin }: { isAdmin: boolean }) {
                 }}
               />
               按在库管数打印对应张数（每管一张）
+            </label>
+          )}
+          {source === "reagents" && (
+            <label style={{ display: "flex", gap: 6, alignItems: "center", cursor: "pointer", marginRight: 12 }}>
+              <input
+                type="checkbox"
+                style={{ minHeight: 0 }}
+                checked={withComponents}
+                onChange={(e) => {
+                  setWithComponents(e.target.checked);
+                  setPreview(null);
+                }}
+              />
+              展开组分管码（含试剂盒内各组分）
             </label>
           )}
           <label className="field">份数
