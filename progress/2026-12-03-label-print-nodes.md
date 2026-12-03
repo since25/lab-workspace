@@ -47,15 +47,15 @@
 
 - Changed files：
   - `apps/labelprint/labelprint/{app.py,config.py,profiles.py,render.py}`；
-  - 新增 `apps/labelprint/labelprint/{zpl.py,node.py}`、`apps/labelprint/node/{label-node.ps1,install-node.ps1}`、`apps/labelprint/tests/{test_zpl.py,test_node.py}`；
+  - 新增 `db/migrations/023_zebra_node_printer.sql`、`apps/labelprint/labelprint/{zpl.py,node.py}`、`apps/labelprint/node/{label-node.ps1,install-node.ps1}`、`apps/labelprint/tests/{test_zpl.py,test_node.py}`；
   - `docs/label-print.md`、`docs/deployment.md`、`README.md`；
   - 本日志。
 - 部署时需要做：
   1. 在 windows-wg 的 `C:\lab-workspace\config\lab.env` 追加一行 `LABELPRINT_EXTRA_PRINTERS_JSON`，写入节点地址 `http://10.129.2.216:9101` 和口令。口令不进 Git，安装时从维护电脑上的会话临时目录取；
   2. 重启 `LabWorkspace-LabelPrint`；
-  3. 在网页「管理 → 打印机」新增同名 `printer_key`。
-  
-  没有数据库迁移，也没有新增依赖。
+  3. 网页打印机目录由迁移 `023_zebra_node_printer.sql` 自动加一台 `zebra-zd888`（显示名「Zebra ZD888」，非默认），`install.ps1` 会执行；配置里的 `id` 须同为 `zebra-zd888`。
+
+  没有新增依赖。
 - 安全面：
   - 节点电脑新开了 22 端口（SSH）和 9101 端口（节点程序），防火墙都只放行 windows-wg 和维护用的 Mac；
   - 维护结束后，可以从 `LabNode-SSH-In` 和节点 `config.json` / `LabLabelNode-In` 里删掉 Mac 的地址，SSH 也可以停掉（`Stop-Service sshd; Set-Service sshd -StartupType Disabled`）。

@@ -100,11 +100,12 @@
 `LABELPRINT_EXTRA_PRINTERS_JSON` 示例（口令为占位）：
 
 ```
-LABELPRINT_EXTRA_PRINTERS_JSON=[{"id":"zebra-zd888-a","name":"Zebra ZD888（A 室）","printer_name":"ZDesigner ZD888-203dpi ZPL","node_url":"http://10.129.2.216:9101","node_token":"<口令>"}]
+LABELPRINT_EXTRA_PRINTERS_JSON=[{"id":"zebra-zd888","name":"Zebra ZD888","printer_name":"ZDesigner ZD888-203dpi ZPL","node_url":"http://10.129.2.216:9101","node_token":"<口令>"}]
 ```
 
 - 名称含 `zebra` / `zdesigner` 时自动按 ZPL（`command_set: "zpl"`、`profile: "zebra-30x15"`）；也可显式写。
 - `darkness`（0–30）、`speed`（英寸/秒，1–6）可按打印机单独写，不写用默认浓度 30、速度 1。
+- 第一台（DESKTOP-HRM4J3A 上的 ZD888）的网页目录项由迁移 `023_zebra_node_printer.sql` 加入，`printer_key` 为 `zebra-zd888`。
 
 **Zebra ZD888（203 dpi，ZPL）**：介质 `zebra-30x15`，一排两张 30 × 15 mm，整幅 496 × 120 点（单格 240 点、列间隙 16 点、四周留白 10 点 ≈ 1.25 mm）。模板字号、间距与二维码都以 300 dpi 点数定义，渲染时按 dpi 等比换算，物理尺寸与 Brady 一致；二维码每格至少 2 点（≈ 0.25 mm），贴管小码约 7.3 mm。203 dpi 下常规体小字笔画只有 1 点宽、实测断笔，所以字段也用粗体（300 dpi 不变，Brady/POSTEK 输出逐字节不变）。每个作业带 `~SD30`（浓度）与 `^PR1`（速度 1 英寸/秒）：2026-12-03 实物对比浓度 20/25 偏淡、30 + 速度 2 小字仍断笔，30 + 速度 1 + 粗体最清楚。同一台机的 BarTender 发自己的设置，互不影响。
 
