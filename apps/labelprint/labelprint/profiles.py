@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """打印介质与版面配置（LabelProfile）。
 
-定义每款打印机对应的物理介质规格、点阵尺寸、排版留白与指令集后端（TSPL / EPL）。
+定义每款打印机对应的物理介质规格、点阵尺寸、排版留白与指令集后端（TSPL / EPL / ZPL）。
 """
 from dataclasses import dataclass
 from typing import Tuple
@@ -11,7 +11,7 @@ from typing import Tuple
 class LabelProfile:
     id: str
     name: str
-    command_set: str          # "tspl" | "epl"
+    command_set: str          # "tspl" | "epl" | "zpl"
     media_w: int              # 整幅宽度（点，300dpi）
     media_h: int              # 标签高度（点，300dpi）
     slot_w: int               # 单格宽度（点）
@@ -85,9 +85,32 @@ POSTEK_30x20_EPL = LabelProfile(
     slot_height_mm=20.0,
 )
 
+# Zebra ZD888（局域网节点电脑上，ZPL，203 dpi）：双列 30×15 mm。
+# 203 dpi 下 30 mm = 240 点、15 mm = 120 点；列间隙先按 2 mm（16 点）估，实测出纸后再校准。
+# 留白按 300 dpi 的 15/14 点等比换算（约 1.25 mm），字号与二维码由 render 按 dpi 换算。
+ZEBRA_30x15_ZPL = LabelProfile(
+    id="zebra-30x15",
+    name="Zebra ZD888 (2×30×15 mm, 203 dpi)",
+    command_set="zpl",
+    media_w=496,
+    media_h=120,
+    slot_w=240,
+    slot_h=120,
+    slot_gap=16,
+    gap_y=16,
+    margins=(10, 10),
+    dpi=203,
+    columns=2,
+    width_mm=62.1,
+    height_mm=15.0,
+    slot_width_mm=30.0,
+    slot_height_mm=15.0,
+)
+
 PROFILES = {
     BRADY_30x15_TSPL.id: BRADY_30x15_TSPL,
     POSTEK_30x20_EPL.id: POSTEK_30x20_EPL,
+    ZEBRA_30x15_ZPL.id: ZEBRA_30x15_ZPL,
 }
 
 DEFAULT_PROFILE = BRADY_30x15_TSPL

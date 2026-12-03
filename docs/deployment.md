@@ -26,7 +26,7 @@
 - 识别服务只监听 `127.0.0.1:8002`，网页服务代理调用（`OCR_URL` 默认即此地址）；照片只在内存中转发，不落盘、不入库。依赖（rapidocr + onnxruntime + OpenCV，自带 PP-OCR 中英文模型，离线可用）打成 `runtime\ocr-packages-*.zip`，约 110 MB，装开后约 300 MB。
 - 安装日志末尾多一行「识别服务已启动（版本 xxx，识别库就绪）」。若显示「识别库无法加载」，是该机 Microsoft Visual C++ 运行库太旧或缺失（onnxruntime 1.32 需要 VS2022 版 `msvcp140.dll` 与 `msvcp140_1.dll`），其他功能不受影响。windows-wg 原有的是 VS2015 版，2026-12-01 已装微软 VC++ 2015–2022 x64 运行库 14.44（安装包留在 `incoming\runtime\vcredist\vc_redist.x64.exe`，`/install /quiet /norestart`）；换机器重装时需先装它，装完重启识别服务（计划任务 `LabWorkspace-OCR`）。
 
-标签服务可通过 `lab.env` 的 `LABELPRINT_PRINTERS_JSON` 配置多台 Windows 打印队列，例如 `[{"id":"brady-a","name":"Brady A","printer_name":"Brady A"}]`。工作台管理员页面维护同名 `printer_key`，停用设备后工作台不会再允许提交。
+标签服务可通过 `lab.env` 的 `LABELPRINT_PRINTERS_JSON` 配置多台 Windows 打印队列，例如 `[{"id":"brady-a","name":"Brady A","printer_name":"Brady A"}]`。工作台管理员页面维护同名 `printer_key`，停用设备后工作台不会再允许提交。 接在局域网其他电脑上的打印机（经打印节点转交）另写在 `LABELPRINT_EXTRA_PRINTERS_JSON`，追加在本机打印机之后，节点安装与配置见 [`label-print.md`](label-print.md) 5.1 节；改完重启计划任务 `LabWorkspace-LabelPrint`。
 
 ### 常用耗材类别配置（可选）
 

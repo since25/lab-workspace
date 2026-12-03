@@ -77,6 +77,48 @@
 
 `label_printers` 是全局设备目录，工作台管理员维护显示名、启停和默认设备；实际队列名由标签服务的 `LABELPRINT_PRINTERS_JSON` 决定。当前线上只有 Brady BBP12。POSTEK C168/300s 需要单独的 EPL 输出后端，见 TASK-91 与 `docs/label-print-postek-epl.md`。
 
+接在**局域网其他电脑**上的打印机（如 Zebra）经「打印节点」转交，配置在 `LABELPRINT_EXTRA_PRINTERS_JSON`，见下一节。
+
+## 5.1 局域网打印节点（2026-12-03）
+
+主机 windows-wg 仍负责全部排版出图并生成打印机指令；节点电脑只把收到的指令原样交给它本机的打印队列（RAW），所以字体、模板、二维码在所有打印机上一致，节点电脑不装 Python、字体或任何依赖。
+
+```
+浏览器 → 工作台 3000 → 标签服务 8080（出图 + TSPL/EPL/ZPL）─┬→ 本机 USB 队列（Brady、POSTEK）
+                                                          └→ http://<节点>:9101 → 节点本机队列（Zebra）
+```
+
+| 项目 | 说明 |
+|---|---|
+| 节点程序 | `apps/labelprint/node/label-node.ps1`：系统自带 PowerShell 5.1 + .NET，监听 9101。`GET /ping`（不需口令）、`GET /status?printer=<队列名>`、`POST /print?printer=<队列名>&doc=<名>`（请求体为指令原始字节，上限 5 MB）；状态判断与 `printer.py` 同一套（阻断性故障才算未就绪） |
+| 安全 | 除 `/ping` 外须带请求头 `X-Node-Token`；来源地址须在节点 `config.json` 的 `allow` 列表里，防火墙规则 `LabLabelNode-In` 也只对这些地址开放 9101 |
+| 安装 | `install-node.ps1 -Token <口令> -Allow <windows-wg 地址>[,<维护用地址>]`（管理员，可重复运行）：程序与配置放 `C:\ProgramData\LabLabelNode`（只许 SYSTEM 与管理员组访问，口令只存这里），计划任务 `LabLabelNode` 以 SYSTEM 开机自启、异常退出 1 分钟后重启，最后自检 `/ping` |
+| 日志 | 节点 `C:\ProgramData\LabLabelNode\node.log`（超过 1 MB 轮换一份） |
+| 主机配置 | `lab.env` 加一行 `LABELPRINT_EXTRA_PRINTERS_JSON`（追加在本机打印机之后，不影响 Brady/POSTEK 默认配置），改完重启计划任务 `LabWorkspace-LabelPrint`；再在网页「管理 → 打印机」新增同名 `printer_key` |
+| 节点离线 | 页面显示「连不上打印节点 …，请确认那台电脑已开机」，不会提交；查状态超时 3 秒、送出超时 5 秒 |
+
+`LABELPRINT_EXTRA_PRINTERS_JSON` 示例（口令为占位）：
+
+```
+LABELPRINT_EXTRA_PRINTERS_JSON=[{"id":"zebra-zd888-a","name":"Zebra ZD888（A 室）","printer_name":"ZDesigner ZD888-203dpi ZPL","node_url":"http://10.129.2.216:9101","node_token":"<口令>"}]
+```
+
+- 名称含 `zebra` / `zdesigner` 时自动按 ZPL（`command_set: "zpl"`、`profile: "zebra-30x15"`）；也可显式写。
+- `darkness`（0–30）、`speed`（英寸/秒，1–6）可按打印机单独写，不写用默认浓度 30、速度 1。
+
+**Zebra ZD888（203 dpi，ZPL）**：介质 `zebra-30x15`，一排两张 30 × 15 mm，整幅 496 × 120 点（单格 240 点、列间隙 16 点、四周留白 10 点 ≈ 1.25 mm）。模板字号、间距与二维码都以 300 dpi 点数定义，渲染时按 dpi 等比换算，物理尺寸与 Brady 一致；二维码每格至少 2 点（≈ 0.25 mm），贴管小码约 7.3 mm。203 dpi 下常规体小字笔画只有 1 点宽、实测断笔，所以字段也用粗体（300 dpi 不变，Brady/POSTEK 输出逐字节不变）。每个作业带 `~SD30`（浓度）与 `^PR1`（速度 1 英寸/秒）：2026-12-03 实物对比浓度 20/25 偏淡、30 + 速度 2 小字仍断笔，30 + 速度 1 + 粗体最清楚。同一台机的 BarTender 发自己的设置，互不影响。
+
+**校准**：换纸卷或打印位置偏移时，向打印机发一次 `~JC`（`zpl.calibrate_job()`），它会走几张空白标签测缝隙；也可现场长按进纸键到指示灯闪两下松开。
+
+**新增一个节点**：
+
+1. 节点电脑（Windows 10/11）先能被远程维护：本机临时服务提供的「开 SSH + 登记钥匙」脚本在管理员 PowerShell 里粘贴运行（只放行维护电脑与 windows-wg 的 22 端口；系统自带 OpenSSH 装不上时改用从 windows-wg 拷来的同版本安装包）。也可以把下一步的两个脚本拷过去在现场运行，不开 SSH。
+2. 把 `label-node.ps1`、`install-node.ps1` 拷到节点电脑，管理员运行 `install-node.ps1 -Token <新生成的随机口令> -Allow <windows-wg 内网地址>`，看到「标签打印节点已启动」。
+3. 从 windows-wg 查 `GET /status`，确认打印机就绪；先 `~JC` 校准，再打一张带边框的测试标签核对位置与浓度。
+4. 主机 `lab.env` 追加该打印机，重启标签服务；网页「管理 → 打印机」新增同名 `printer_key`。
+
+**卸载节点**：节点上 `Unregister-ScheduledTask LabLabelNode -Confirm:$false`、`Remove-NetFirewallRule -Name LabLabelNode-In`、删除 `C:\ProgramData\LabLabelNode`；主机删掉对应配置并重启标签服务，网页停用该打印机。
+
 ## 6. 部署与版本（2026-10-23 起，TASK-94）
 
 标签打印服务与工作台同仓库、同安装包、同版本，选型理由见 [`decisions.md`](decisions.md)「标签打印统一工程化」。

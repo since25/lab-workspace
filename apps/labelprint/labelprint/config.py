@@ -29,7 +29,7 @@ MAX_COPIES = 20         # 单个样品份数上限
 INVERT = False          # TSPL 位图是否反相；若实物验证发现黑白颠倒，改这里即可，无需改代码
 
 # 多打印机目录保存设备标识、展示名、Windows 打印队列名、指令集及介质 profile。
-# 内置支持 Brady BBP12（TSPL）与 POSTEK C168/300s（EPL）。
+# 内置支持 Brady BBP12（TSPL）与 POSTEK C168/300s（EPL）；Zebra（ZPL）按名称识别或显式写 command_set。
 DEFAULT_PRINTERS = [
     {
         "id": "brady-bbp12",
@@ -53,48 +53,66 @@ DEFAULT_PRINTERS = [
 SIMULATE_ID = "simulate"
 
 
-def configured_printers():
-    raw = os.environ.get("LABELPRINT_PRINTERS_JSON", "")
+# 指令集 -> 默认介质 profile；不写 command_set 时按名称猜：含 postek 为 EPL，含 zebra/zdesigner 为 ZPL，其余 TSPL。
+_DEFAULT_PROFILE = {"tspl": "brady-30x15", "epl": "postek-30x20", "zpl": "zebra-30x15"}
+
+
+def _guess_command_set(*names):
+    text = " ".join(names).lower()
+    if "postek" in text:
+        return "epl"
+    if "zebra" in text or "zdesigner" in text:
+        return "zpl"
+    return "tspl"
+
+
+def _normalize(item):
+    """把一条配置（字符串或字典）整理成统一字典；无效返回 None。
+
+    node_url / node_token：打印机接在局域网另一台电脑上时填写，作业经该电脑的
+    打印节点（apps/labelprint/node）转交给它本机的 printer_name 队列。
+    """
+    if isinstance(item, str) and item.strip():
+        item = {"id": item.strip()}
+    if not isinstance(item, dict):
+        return None
+    ident = str(item.get("id", "")).strip()
+    name = str(item.get("name", ident)).strip()
+    printer_name = str(item.get("printer_name", name)).strip()
+    if not (ident and name and printer_name):
+        return None
+    cs = str(item.get("command_set", "")).strip().lower() or _guess_command_set(ident, printer_name)
+    prof = str(item.get("profile", "")).strip() or _DEFAULT_PROFILE.get(cs, "brady-30x15")
+    out = {"id": ident, "name": name, "printer_name": printer_name, "command_set": cs, "profile": prof}
+    for key in ("darkness", "speed"):  # 只对 ZPL 打印机生效，不写用 zpl.py 的默认值
+        value = item.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            out[key] = value
+    node_url = str(item.get("node_url", "")).strip().rstrip("/")
+    if node_url:
+        out["node_url"] = node_url
+        out["node_token"] = str(item.get("node_token", "")).strip()
+    return out
+
+
+def _parse_list(raw):
     if not raw.strip():
-        return DEFAULT_PRINTERS
+        return None
     try:
         value = __import__("json").loads(raw)
     except Exception:
-        return DEFAULT_PRINTERS
+        return None
     if not isinstance(value, list):
-        return DEFAULT_PRINTERS
-    out = []
-    for item in value:
-        if isinstance(item, str) and item.strip():
-            s = item.strip()
-            cs = "epl" if "postek" in s.lower() else "tspl"
-            prof = "postek-30x20" if cs == "epl" else "brady-30x15"
-            out.append({
-                "id": s,
-                "name": s,
-                "printer_name": s,
-                "command_set": cs,
-                "profile": prof,
-            })
-        elif isinstance(item, dict):
-            ident = str(item.get("id", "")).strip()
-            name = str(item.get("name", ident)).strip()
-            printer_name = str(item.get("printer_name", name)).strip()
-            cs = str(item.get("command_set", "")).strip().lower()
-            if not cs:
-                cs = "epl" if ("postek" in printer_name.lower() or "postek" in ident.lower()) else "tspl"
-            prof = str(item.get("profile", "")).strip()
-            if not prof:
-                prof = "postek-30x20" if cs == "epl" else "brady-30x15"
-            if ident and name and printer_name:
-                out.append({
-                    "id": ident,
-                    "name": name,
-                    "printer_name": printer_name,
-                    "command_set": cs,
-                    "profile": prof,
-                })
-    return out or DEFAULT_PRINTERS
+        return None
+    return [p for p in (_normalize(i) for i in value) if p]
+
+
+def configured_printers():
+    """本机打印机（LABELPRINT_PRINTERS_JSON，缺省为内置两台）+ 远程节点打印机（LABELPRINT_EXTRA_PRINTERS_JSON）。"""
+    base = _parse_list(os.environ.get("LABELPRINT_PRINTERS_JSON", "")) or DEFAULT_PRINTERS
+    extra = _parse_list(os.environ.get("LABELPRINT_EXTRA_PRINTERS_JSON", "")) or []
+    ids = {p["id"] for p in base}
+    return list(base) + [p for p in extra if p["id"] not in ids]
 
 
 def get_printer_config(printer_id: str | None) -> dict:
@@ -105,19 +123,5 @@ def get_printer_config(printer_id: str | None) -> dict:
         for p in printers:
             if p["id"] == ident or p["printer_name"] == ident:
                 return p
-        if "postek" in ident.lower():
-            return {
-                "id": ident,
-                "name": ident,
-                "printer_name": ident,
-                "command_set": "epl",
-                "profile": "postek-30x20",
-            }
-        return {
-            "id": ident,
-            "name": ident,
-            "printer_name": ident,
-            "command_set": "tspl",
-            "profile": "brady-30x15",
-        }
+        return _normalize(ident)
     return printers[0] if printers else DEFAULT_PRINTERS[0]

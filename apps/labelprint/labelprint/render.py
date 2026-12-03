@@ -138,14 +138,15 @@ def build_second_line(row: LabelRow, date_str: str):
     return "   ".join(parts), date_str
 
 
-def _fit_and_truncate_line(text, max_width, start_size, min_size):
+def _fit_and_truncate_line(text, max_width, start_size, min_size, face=None):
     """收缩并截断文本：优先按宽度缩字号，缩到下限后尾部截断加省略号。
 
-    返回 (最终文本, 使用字号)。
+    返回 (最终文本, 使用字号)。face 为取字体的函数，默认常规体。
     """
+    font_of = face or _regular
     size = start_size
     # 逐级缩小直到合适
-    while size > min_size and _text_width(text, _regular(size)) > max_width:
+    while size > min_size and _text_width(text, font_of(size)) > max_width:
         size -= 2
 
     # 修正 clamp：确保返回值不低于 min_size
@@ -153,8 +154,8 @@ def _fit_and_truncate_line(text, max_width, start_size, min_size):
         size = min_size
 
     # 到下限了仍然放不下，则截断加省略号
-    if _text_width(text, _regular(size)) > max_width:
-        font = _regular(size)
+    if _text_width(text, font_of(size)) > max_width:
+        font = font_of(size)
         # 逐字符截断直到加上省略号后能放下
         for end in range(len(text), 0, -1):
             truncated = text[:end] + "…"
@@ -328,8 +329,11 @@ def _measure(lines: list[str], font, gap: int = 0) -> int:
     return len(lines) * _line_height(font) + (len(lines) - 1) * gap
 
 
-def _qr_image(data: str, max_size: int, max_scale: int | None = None) -> Image.Image:
-    """按可用高度生成整数倍放大的二维码点阵（纠错 M 级，不含静区）；max_scale 限制每格最多几点（小码）。"""
+def _qr_image(data: str, max_size: int, max_scale: int | None = None, min_scale: int = 3) -> Image.Image:
+    """按可用高度生成整数倍放大的二维码点阵（纠错 M 级，不含静区）；max_scale 限制每格最多几点（小码）。
+
+    min_scale：每格至少几点才算能清晰打印；300 dpi 为 3 点，203 dpi 为 2 点（都约 0.25 mm）。
+    """
     if not data.strip():
         raise LabelTooLongError("二维码内容为空")
     code = segno.make(data.strip(), error="m", micro=False)
@@ -337,7 +341,7 @@ def _qr_image(data: str, max_size: int, max_scale: int | None = None) -> Image.I
     scale = max_size // width
     if max_scale:
         scale = min(scale, max_scale)
-    if scale < 3:
+    if scale < min_scale:
         raise LabelTooLongError("二维码内容太长，在标签上无法清晰打印")
     img = Image.new("1", (width * scale, width * scale), 1)
     draw = ImageDraw.Draw(img)
@@ -346,6 +350,20 @@ def _qr_image(data: str, max_size: int, max_scale: int | None = None) -> Image.I
             if dark:
                 draw.rectangle((x * scale, y * scale, (x + 1) * scale - 1, (y + 1) * scale - 1), fill=0)
     return img
+
+
+def _scale_for_dpi(style: dict, dpi: int):
+    """把以 300 dpi 点数定义的字号/间距换算到目标 dpi；返回 (样式, 名称间距, 二维码间距, 小码每格点数, 二维码最小每格点数)。"""
+    k = dpi / DPI
+    scaled = dict(style)
+    for key in ("name_pt", "name_min", "detail_pt", "detail_min", "line_gap"):
+        if key in scaled:
+            scaled[key] = max(1 if key == "line_gap" else 8, round(scaled[key] * k)) if scaled[key] else 0
+    scaled.setdefault("line_gap", round(SLOT_LINE_GAP * k))
+    scaled["name_min"] = min(scaled["name_min"], scaled["name_pt"])
+    scaled["detail_min"] = min(scaled["detail_min"], scaled["detail_pt"])
+    qr_min = max(2, round(3 * k))
+    return scaled, max(1, round(SLOT_NAME_GAP * k)), round(QR_GAP * k), max(qr_min, round(QR_SMALL_SCALE * k)), qr_min
 
 
 def _render_compact_slot(row: LabelRow, template: str = DEFAULT_TEMPLATE,
@@ -357,6 +375,12 @@ def _render_compact_slot(row: LabelRow, template: str = DEFAULT_TEMPLATE,
     """
     prof = profile or BRADY_30x15_TSPL
     style = style or TEMPLATES.get(template, TEMPLATES[DEFAULT_TEMPLATE])
+    name_gap, qr_gap, qr_small, qr_min = SLOT_NAME_GAP, QR_GAP, QR_SMALL_SCALE, 3
+    # 203 dpi 下常规体小字笔画只有 1 点宽，Zebra 实测（浓度 30）会断笔；低于 300 dpi 时字段也用粗体
+    detail_face = _bold if prof.dpi < DPI else _regular
+    if prof.dpi != DPI:
+        # 字号、间距都以 300 dpi 的点数定义；其他 dpi 按比例换算，保证打出来的物理尺寸一致
+        style, name_gap, qr_gap, qr_small, qr_min = _scale_for_dpi(style, prof.dpi)
     line_gap = style.get("line_gap", SLOT_LINE_GAP)
     name_align = style.get("name_align", "left")
     detail_align = style.get("detail_align", "left")
@@ -370,10 +394,10 @@ def _render_compact_slot(row: LabelRow, template: str = DEFAULT_TEMPLATE,
     name = row.sample.strip()
     if style.get("qr"):
         # 二维码贴左侧、垂直居中，文字区右移；四周留白由格内边距承担（不另加静区）
-        qr = _qr_image(row.qr, usable_h, QR_SMALL_SCALE if row.qr_small else None)
+        qr = _qr_image(row.qr, usable_h, qr_small if row.qr_small else None, qr_min)
         img.paste(qr, (margin_x, margin_top + (usable_h - qr.height) // 2))
-        margin_x += qr.width + QR_GAP
-        usable_w -= qr.width + QR_GAP
+        margin_x += qr.width + qr_gap
+        usable_w -= qr.width + qr_gap
 
     details: list[str] = []
     if style["details"]:
@@ -392,11 +416,11 @@ def _render_compact_slot(row: LabelRow, template: str = DEFAULT_TEMPLATE,
         name_lines = _wrap_lines(name, name_font, usable_w, SLOT_MAX_NAME_LINES)
         if name_lines is not None:
             for size in range(style["detail_pt"], style["detail_min"] - 1, -1):
-                font = _regular(size)
+                font = detail_face(size)
                 wrapped = [_wrap_lines(d, font, usable_w, SLOT_MAX_DETAIL_LINES) for d in details]
                 if any(w is None for w in wrapped):
                     continue
-                height = _measure(name_lines, name_font) + (SLOT_NAME_GAP if details else 0)
+                height = _measure(name_lines, name_font) + (name_gap if details else 0)
                 height += sum(_measure(w, font, line_gap) for w in wrapped)
                 if height <= usable_h:
                     chosen = (name_lines, name_font, wrapped, font, height)
@@ -415,19 +439,19 @@ def _render_compact_slot(row: LabelRow, template: str = DEFAULT_TEMPLATE,
             raise LabelTooLongError(
                 f'样品名「{name}」太长，排不进标签（当前 {len(name)} 字符），请缩短后重试'
             )
-        font = _regular(style["detail_min"])
+        font = detail_face(style["detail_min"])
         wrapped = []
         for d in details:
             w = _wrap_lines(d, font, usable_w, 1)
             if w is None:
-                d, _ = _fit_and_truncate_line(d, usable_w, style["detail_min"], style["detail_min"])
+                d, _ = _fit_and_truncate_line(d, usable_w, style["detail_min"], style["detail_min"], detail_face)
                 w = [d]
             wrapped.append(w)
-        height = _measure(name_lines, name_font) + (SLOT_NAME_GAP if details else 0)
+        height = _measure(name_lines, name_font) + (name_gap if details else 0)
         height += sum(_measure(w, font, line_gap) for w in wrapped)
         while height > usable_h and wrapped:
             wrapped.pop()
-            height = _measure(name_lines, name_font) + (SLOT_NAME_GAP if wrapped else 0)
+            height = _measure(name_lines, name_font) + (name_gap if wrapped else 0)
             height += sum(_measure(w, font, line_gap) for w in wrapped)
         chosen = (name_lines, name_font, wrapped, font, height)
 
@@ -442,7 +466,7 @@ def _render_compact_slot(row: LabelRow, template: str = DEFAULT_TEMPLATE,
         draw.text((x, y), line, font=name_font, fill=0)
         y += _line_height(name_font)
     if wrapped:
-        y += SLOT_NAME_GAP
+        y += name_gap
         for lines in wrapped:
             for line in lines:
                 x = margin_x
